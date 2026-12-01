@@ -9,6 +9,7 @@
 #include "engine/book.h"
 #include "engine/engine.h"
 #include "engine/nnue.h"
+#include "engine/syzygy.h"
 
 #include <ctype.h>
 #include <pthread.h>
@@ -26,6 +27,7 @@ typedef struct uci_state {
     int multipv;
     bool own_book;
     char book_path[256];
+    char syzygy_path[256];
     u64 rng_state;
 
     pthread_t search_thread;
@@ -192,6 +194,9 @@ static void *search_thread_fn(void *arg) {
         best_mv = sr.best_move;
     }
 
+    if (best_mv == NULL_MOVE) {
+        printf("info depth 0 score %s\n", in_check(st->game->game) ? "mate 0" : "cp 0");
+    }
     char best_str[8];
     move_to_uci(st->game->game, best_mv, best_str);
     printf("bestmove %s\n", best_str);
@@ -301,11 +306,14 @@ static void handle_setoption(uci_state *st, const char *line) {
             mb = 256;
         }
         st->hash_mb = (size_t) mb;
+        bool prev_syz = engine_get_use_syzygy(st->eng);
         engine_delete(&st->eng);
         st->eng = engine_create(st->hash_mb);
         engine_set_threads(st->eng, st->threads);
         engine_set_use_book(st->eng, st->own_book);
         engine_set_book_path(st->eng, st->book_path);
+        engine_set_use_syzygy(st->eng, prev_syz);
+        engine_set_limit_strength(st->eng, st->limit_strength, st->uci_elo);
     } else if (strcmp(name, "Threads") == 0) {
         long th = strtol(val, NULL, 10);
         if (th < 1) {
@@ -349,8 +357,25 @@ static void handle_setoption(uci_state *st, const char *line) {
         } else {
             printf("info string failed to load NNUE %s\n", val);
         }
+    } else if (strcmp(name, "SyzygyPath") == 0) {
+        snprintf(st->syzygy_path, sizeof(st->syzygy_path), "%s", val);
+        if (val[0] != '\0') {
+            if (syzygy_init(val)) {
+                printf("info string loaded Syzygy tables (%d pieces) from %s\n",
+                    syzygy_max_pieces(), val);
+            } else {
+                printf("info string no Syzygy tables found at %s\n", val);
+            }
+        }
     } else if (strcmp(name, "UseSyzygy") == 0) {
         bool on = (strcmp(val, "true") == 0 || strcmp(val, "1") == 0);
+        if (on && syzygy_max_pieces() < 3) {
+            const char *sdir = st->syzygy_path[0] ? st->syzygy_path : SYZYGY_DEFAULT_DIR;
+            if (syzygy_init(sdir)) {
+                printf("info string loaded Syzygy tables (%d pieces) from %s\n",
+                    syzygy_max_pieces(), sdir);
+            }
+        }
         engine_set_use_syzygy(st->eng, on);
     } else if (strcmp(name, "Clear Hash") == 0) {
         engine_clear_tt(st->eng);
@@ -520,6 +545,8 @@ int main(void) {
             printf(
                 "option name NNUEMode type spin default %d min 0 max 2\n", (int) nnue_get_mode());
             printf("option name EvalFile type string default %s\n", NNUE_FILE);
+            printf("option name UseSyzygy type check default false\n");
+            printf("option name SyzygyPath type string default %s\n", SYZYGY_DEFAULT_DIR);
             printf("option name Clear Hash type button\n");
             printf("uciok\n");
         } else if (strcmp(line, "isready") == 0) {

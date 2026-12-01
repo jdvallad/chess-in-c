@@ -167,50 +167,82 @@ class CompactReplayBuffer:
                 if n_raw <= 0:
                     return 0
 
-                # Auto-repair: purge any corrupted all-zero rows (e.g. from buffer expansion)
-                valid_mask = (wdl.sum(axis=1) > 0.5) & (p[:, :12].reshape(n_raw, -1).sum(axis=1) > 0)
+                # Determine chronological slice order from circular ring cursor `head`.
+                # Preserves the NEWEST positions whenever max_size shrinks or grows.
+                raw_head = int(data["head"]) if "head" in data else 0
+                keep_n = min(n_raw, self.max_size)
+                if raw_head >= n_raw or raw_head < 0:
+                    segs = [slice(n_raw - keep_n, n_raw)]
+                else:
+                    start = (raw_head - keep_n) % n_raw
+                    if start < raw_head:
+                        segs = [slice(start, raw_head)]
+                    elif keep_n == n_raw and raw_head == 0:
+                        segs = [slice(0, n_raw)]
+                    else:
+                        segs = [slice(start, n_raw), slice(0, raw_head)]
+
+                old_c = int(p.shape[1])
+                pol_acts_arr = data["pol_acts"]
+                pol_probs_arr = data["pol_probs"]
+                pol_n_arr = data["pol_n"]
+                ml_arr = data["ml"]
+                is_full_arr = data["is_full"]
+
+                dst = 0
+                for sl in segs:
+                    m = (sl.stop - sl.start)
+                    if m <= 0:
+                        continue
+                    end = dst + m
+                    if old_c == AZ_PLANES:
+                        self.planes[dst:end] = p[sl]
+                    elif old_c < AZ_PLANES:
+                        self.planes[dst:end].fill(0)
+                        self.planes[dst:end, :old_c] = p[sl]
+                    else:
+                        self.planes[dst:end] = p[sl, :AZ_PLANES]
+                    self.pol_acts[dst:end] = pol_acts_arr[sl]
+                    self.pol_probs[dst:end] = pol_probs_arr[sl]
+                    self.pol_n[dst:end] = pol_n_arr[sl]
+                    self.wdl[dst:end] = wdl[sl]
+                    self.ml[dst:end] = ml_arr[sl]
+                    self.is_full[dst:end] = is_full_arr[sl]
+                    dst = end
+
+                # In-place repair only if corrupted all-zero rows exist
+                valid_mask = (self.wdl[:dst].sum(axis=1) > 0.5) & (
+                    self.planes[:dst, :12].reshape(dst, -1).sum(axis=1) > 0
+                )
                 n_valid = int(valid_mask.sum())
                 if n_valid <= 0:
+                    self.size = 0
+                    self.head = 0
                     return 0
+                if n_valid < dst:
+                    write_pos = 0
+                    chunk = 100000
+                    for s0 in range(0, dst, chunk):
+                        s1 = min(dst, s0 + chunk)
+                        m_idx = np.nonzero(valid_mask[s0:s1])[0] + s0
+                        k = len(m_idx)
+                        if k > 0:
+                            wp_end = write_pos + k
+                            if wp_end <= s0 or write_pos == s0:
+                                pass
+                            self.planes[write_pos:wp_end] = self.planes[m_idx]
+                            self.pol_acts[write_pos:wp_end] = self.pol_acts[m_idx]
+                            self.pol_probs[write_pos:wp_end] = self.pol_probs[m_idx]
+                            self.pol_n[write_pos:wp_end] = self.pol_n[m_idx]
+                            self.wdl[write_pos:wp_end] = self.wdl[m_idx]
+                            self.ml[write_pos:wp_end] = self.ml[m_idx]
+                            self.is_full[write_pos:wp_end] = self.is_full[m_idx]
+                            write_pos = wp_end
+                    dst = write_pos
 
-                use_filter = n_valid < n_raw
-                idx = np.nonzero(valid_mask)[0] if use_filter else None
-                if n_valid > self.max_size:
-                    if idx is not None:
-                        idx = idx[-self.max_size :]
-                    else:
-                        idx = slice(n_raw - self.max_size, n_raw)
-                    n = self.max_size
-                else:
-                    n = n_valid
-
-                sel = idx if idx is not None else slice(0, n)
-                old_c = int(p.shape[1])
-                p_sel = p[sel]
-                if old_c == AZ_PLANES:
-                    self.planes[:n] = p_sel
-                elif old_c < AZ_PLANES:
-                    self.planes[:n].fill(0)
-                    self.planes[:n, :old_c] = p_sel
-                else:
-                    self.planes[:n] = p_sel[:, :AZ_PLANES]
-
-                self.pol_acts[:n] = data["pol_acts"][sel]
-                self.pol_probs[:n] = data["pol_probs"][sel]
-                self.pol_n[:n] = data["pol_n"][sel]
-                self.wdl[:n] = wdl[sel]
-                self.ml[:n] = data["ml"][sel]
-                self.is_full[:n] = data["is_full"][sel]
-                self.size = n
-
-                # CRITICAL: When buffer expanded (n < max_size) or was compacted/repaired,
-                # head MUST point to `n` so new positions append into [n..max_size) cleanly!
-                if n < self.max_size or use_filter:
-                    self.head = n % self.max_size
-                else:
-                    h = int(data["head"]) if "head" in data else 0
-                    self.head = h % self.max_size
-                return n
+                self.size = dst
+                self.head = dst % self.max_size
+                return dst
         except Exception:
             return 0
 
@@ -628,12 +660,13 @@ def main():
                     help="Initialize untrained Gen-0 checkpoint if missing and exit without training (Skip Compute).")
     args = ap.parse_args()
     if args.full_throttle:
-        args.games = max(args.games, 768)
-        args.replay_size = max(args.replay_size, 2000000)
+        # Saturate RTX 2060 SUPER Tensor Cores without spilling into 15 GiB system swap
+        args.games = max(args.games, 512)
+        args.replay_size = max(args.replay_size, 1500000)
         args.batch_size = max(args.batch_size, 768)
-    if args.train_steps <= 0:
-        # Keep ~400 trained samples per new self-play game (~4x replay ratio, KataGo sweet spot)
-        # regardless of batch_size or games_per_gen so WDL/ML heads never overfit a 2M buffer!
+    auto_train_steps = args.train_steps <= 0
+    if auto_train_steps:
+        # Baseline cap for ~4x replay ratio at ~100 plies/game; dynamically scaled per gen by gen_new_pos
         args.train_steps = max(72, int(round((args.games_per_gen * 400.0) / max(64, args.batch_size))))
 
     os.makedirs(args.data_dir, exist_ok=True)
@@ -796,6 +829,7 @@ def main():
     games_per_hr = 0.0
     session_games = 0
     gen_games = 0
+    gen_new_pos = 0
     gen_w = gen_d = gen_b = gen_plies = 0
     phase = "selfplay"
 
@@ -870,7 +904,7 @@ def main():
         atomic_write_json(status_path, payload)
 
     def drain_arena_moves(ar: AzArena):
-        nonlocal gen_games, total_games, session_games
+        nonlocal gen_games, gen_new_pos, total_games, session_games
         nonlocal gen_w, gen_d, gen_b, gen_plies, total_w, total_d, total_b, total_positions
         fin, ww, dr, bw, plies_sum = ar.step_moves(auto_reset=True)
         if fin > 0:
@@ -890,6 +924,7 @@ def main():
                     break
                 added = replay.add_compact(compact)
                 total_positions += added
+                gen_new_pos += added
 
     write_status(
         True,
@@ -991,12 +1026,19 @@ def main():
                 cur_lr = scheduled_lr(args.lr, gen)
                 for pg in optimizer.param_groups:
                     pg["lr"] = cur_lr
+                step_cnt = args.train_steps
+                if auto_train_steps and gen_new_pos > 0:
+                    # Target ~3.5x replay ratio on newly added positions so shorter restart gens
+                    # or smaller replay buffers don't over-sample and memorize WDL outcomes.
+                    dyn_steps = int(round((gen_new_pos * 3.5) / max(64, args.batch_size)))
+                    min_steps = max(48, args.train_steps // 2)
+                    step_cnt = max(min_steps, min(args.train_steps, dyn_steps))
                 write_status(
                     True,
-                    f"Training Gen {gen + 1} ({args.train_steps} FP16 steps on {len(replay):,} pos, lr={cur_lr:.5f})...",
+                    f"Training Gen {gen + 1} ({step_cnt} FP16 steps on {len(replay):,} pos, lr={cur_lr:.5f})...",
                 )
                 metrics = train_epoch(
-                    model, optimizer, scaler, replay, args.train_steps, args.batch_size, device, use_amp, rng
+                    model, optimizer, scaler, replay, step_cnt, args.batch_size, device, use_amp, rng
                 )
                 if use_amp:
                     sync_infer_model(model, infer_model)
@@ -1057,7 +1099,7 @@ def main():
                 ]
                 meta_blob["checkpoints"] = ckpt_meta[-100:]
                 save_checkpoint(latest_path, model, optimizer, meta_blob)
-                if gen % 25 == 0:
+                if gen % 10 == 0:
                     replay.save(replay_path)
                 # Auto-stamp v2_complete.flag the moment convergence criteria are met!
                 comp_check = evaluate_training_completion(
@@ -1075,7 +1117,7 @@ def main():
                             "reason": comp_check["reason"],
                         },
                     )
-                gen_games = gen_w = gen_d = gen_b = gen_plies = 0
+                gen_games = gen_new_pos = gen_w = gen_d = gen_b = gen_plies = 0
                 phase = "selfplay"
                 write_status(True, f"Completed Gen {gen} (loss={metrics['loss']}, pol_acc={metrics['pol_acc']}%)")
                 last_status_t = time.time()

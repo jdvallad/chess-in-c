@@ -3063,12 +3063,12 @@
   if ($("btn-az-throttle")) {
     $("btn-az-throttle").addEventListener("click", async () => {
       const arch = $("az-arch").value || "pro";
-      setSelectIfOptionExists($("az-games"), "1024");
+      setSelectIfOptionExists($("az-games"), "512");
       setSelectIfOptionExists($("az-playouts"), "48,400");
       setSelectIfOptionExists($("az-gpg"), "256");
       const res = await api("/api/az/start", "POST", {
         arch,
-        games: 1024,
+        games: 512,
         fast_sims: 48,
         full_sims: 400,
         games_per_gen: 256,
@@ -3079,7 +3079,7 @@
       if (res && res.ok) {
         renderAzStatus(res);
         startAzPolling();
-        logTerm("🔥 Launched Full Throttle Overnight mode (1024 games, 10T C MCTS, 48/400 caps, 256 games/gen, 2.0M replay, FP16 batch 768)!", "term-ok");
+        logTerm("🔥 Launched Full Throttle Overnight mode (512 games, 8T C MCTS, 48/400 caps, 256 games/gen, 1.5M replay, FP16 batch 768 — RAM-safe!)!", "term-ok");
       } else {
         logTerm((res && res.error) || "Failed to start Full Throttle training.", "term-err");
       }
@@ -3174,15 +3174,17 @@
     const threads = parseInt($("gt-threads").value, 10) || 0;
     const onlyLevel = parseInt($("gt-scope").value, 10) || 0;
     const useSf = $("gt-opponent").value === "sf";
+    const sfMs = ($("gt-sf-ms") && parseInt($("gt-sf-ms").value, 10)) || 500;
     const gs = await api("/api/gauntlet/start", "POST", {
       games,
       threads,
       only_level: onlyLevel,
       use_stockfish: useSf,
+      sf_ms: sfMs,
     });
     renderGauntletStatus(gs);
     startGauntletPolling();
-    logTerm(`Started Elo gauntlet (${games} games/level, ${gs.num_threads} threads).`, "term-ok");
+    logTerm(`Started Elo gauntlet (${games} games/level, ${sfMs}ms/mv equal clock, ${gs.num_threads} threads).`, "term-ok");
   });
   $("gt-tab-gauntlet").addEventListener("click", () => {
     setGauntletTab("gauntlet", false);
@@ -3207,6 +3209,7 @@
     const targetCi = parseInt($("calc-target-ci").value, 10) || 90;
     const maxGames = parseInt($("calc-max-games").value, 10) || 40;
     const threads = parseInt($("calc-threads").value, 10) || 0;
+    const sfMs = ($("calc-sf-ms") && parseInt($("calc-sf-ms").value, 10)) || 500;
     const gs = await api("/api/gauntlet/calc", "POST", {
       subject_level: subjLevel,
       az_checkpoint: azCkpt,
@@ -3214,6 +3217,7 @@
       target_ci: targetCi,
       max_games: maxGames,
       threads,
+      sf_ms: sfMs,
     });
     if (!gs.ok) {
       logTerm(gs.error || "Could not start Elo Calculator.", "term-err");
@@ -3222,7 +3226,7 @@
     setGauntletTab("calc", true);
     renderGauntletStatus(gs);
     startGauntletPolling();
-    logTerm(`Started Precision Elo Calculator (target ±${targetCi} Elo, up to ${maxGames} games).`, "term-ok");
+    logTerm(`Started Precision Elo Calculator (${sfMs}ms/mv equal clock, target ±${targetCi} Elo, up to ${maxGames} games).`, "term-ok");
   });
   $("btn-gauntlet-stop").addEventListener("click", async () => {
     const gs = await api("/api/gauntlet/stop", "POST");
@@ -5602,6 +5606,7 @@
         $("btn-p3k-done-datagen").disabled = !dgUnlocked || Boolean(ph.datagen_done) || (dg.file_positions || 0) < 1024;
       }
       $("p3k-dg-threads").disabled = dgRun || !dgUnlocked;
+      if ($("p3k-dg-nodes")) $("p3k-dg-nodes").disabled = dgRun || !dgUnlocked;
       $("p3k-dg-millions").disabled = dgRun || !dgUnlocked;
       if ($("p3k-dg-teacher")) $("p3k-dg-teacher").disabled = dgRun || !dgUnlocked;
       const dgPct = dgRun && dgd ? dgd.progress_pct || 0 : Math.min(100, ((dg.file_positions || 0) / 25000000) * 100);
@@ -5610,7 +5615,7 @@
         : !ph.syzygy_done
         ? "🔒 Step 1 First"
         : dgRun
-        ? `Running (${dgd ? dgd.threads : 2}T)`
+        ? `Running (${dgd ? dgd.threads : 10}T · ${Math.round(((dgd && dgd.nodes) || 10000) / 1000)}k)`
         : ph.datagen_done
         ? "✓ Step 2 Done"
         : (dg.file_positions || 0) > 0
@@ -5656,13 +5661,17 @@
       }
       $("p3k-spsa-threads").disabled = spRun || !spUnlocked;
       $("p3k-spsa-iters").disabled = spRun || !spUnlocked;
+      if ($("p3k-spsa-budget")) $("p3k-spsa-budget").disabled = spRun || !spUnlocked;
+      if ($("p3k-spsa-pairs")) $("p3k-spsa-pairs").disabled = spRun || !spUnlocked;
+      if ($("p3k-spsa-resume")) $("p3k-spsa-resume").disabled = spRun || !spUnlocked;
       const spPct = spd ? spd.progress_pct || 0 : 0;
+      const spModeLbl = spd && spd.mode === "time" && spd.budget ? `${spd.budget}ms` : spd && spd.nodes ? `${Math.round(spd.nodes / 1000)}kn` : "60ms";
       $("p3k-spsa-pill").textContent = !forgeUnlocked
         ? "🔒 Tier 2 First"
         : !ph.nnue_v4_done
         ? "🔒 Step 3 First"
         : spRun
-        ? `Tuning (${spd ? spd.threads : 2}T)`
+        ? `Tuning (${spd ? spd.threads : 6}T · ${spModeLbl})`
         : ph.spsa_done
         ? "✓ Step 4 Done"
         : spd && spd.iter > 0
@@ -5670,10 +5679,18 @@
         : "Idle";
       $("p3k-spsa-fill").style.width = `${Math.max(0, Math.min(100, spPct)).toFixed(1)}%`;
       $("p3k-spsa-pct").textContent = `${Math.round(spPct)}%`;
-      $("p3k-spsa-iter").textContent = spd ? `${spd.iter || 0} / ${spd.max_iters || 150}` : "0 / 150";
-      $("p3k-spsa-score").textContent = spd && spd.n_games ? `+δ ${spd.plus_score}/${spd.n_games}` : "—";
+      $("p3k-spsa-iter").textContent = spd ? `${spd.iter || 0} / ${spd.max_iters || 900}` : "0 / 900";
+      if (spd && spd.best_val_elo != null) {
+        const sign = spd.best_val_elo >= 0 ? "+" : "";
+        $("p3k-spsa-score").textContent = `Best ${sign}${Number(spd.best_val_elo).toFixed(1)} Elo (@#${spd.best_val_iter || "?"}, LOS ${spd.best_val_los != null ? spd.best_val_los : "—"}%)`;
+      } else if (spd && spd.last_val_elo != null) {
+        const sign = spd.last_val_elo >= 0 ? "+" : "";
+        $("p3k-spsa-score").textContent = `Last ${sign}${Number(spd.last_val_elo).toFixed(1)} Elo (LOS ${spd.last_val_los != null ? spd.last_val_los : "—"}%)`;
+      } else {
+        $("p3k-spsa-score").textContent = spd && spd.n_games ? `+δ ${spd.plus_score}/${spd.n_games} (val @50)` : "—";
+      }
       if (spd && spd.params) {
-        $("p3k-spsa-params").textContent = `RFP ${spd.params.RFPBase} • Fut ${spd.params.FutMult} • LMR ${spd.params.HistLMRDiv}`;
+        $("p3k-spsa-params").textContent = `RFP ${spd.params.RFPBase} • Fut ${spd.params.FutMult} • LMR ${spd.params.HistLMRDiv} • NMP ${spd.params.NMPDiv}`;
       }
     }
 
@@ -6079,13 +6096,14 @@
 
   if ($("btn-p3k-dg-start")) {
     $("btn-p3k-dg-start").addEventListener("click", async () => {
-      const threads = parseInt($("p3k-dg-threads").value, 10) || 2;
+      const threads = parseInt($("p3k-dg-threads").value, 10) || 10;
+      const nodes = ($("p3k-dg-nodes") && parseInt($("p3k-dg-nodes").value, 10)) || 10000;
       const millions = parseInt($("p3k-dg-millions").value, 10) || 25;
-      const teacher = ($("p3k-dg-teacher") && $("p3k-dg-teacher").value) || "auto";
-      const res = await api("/api/p3k/datagen/start", "POST", { threads, millions, nodes: 5000, teacher });
+      const teacher = ($("p3k-dg-teacher") && $("p3k-dg-teacher").value) || "v3";
+      const res = await api("/api/p3k/datagen/start", "POST", { threads, millions, nodes, teacher });
       if (res && res.ok) {
         renderP3kStatus(res);
-        logTerm(`Started Project 3000 Datagen (${threads}T, +${millions}M pos, teacher=${teacher}).`, "term-ok");
+        logTerm(`Started Project 3000 Datagen (${threads}T, ${nodes}n/mv, +${millions}M pos, teacher=${teacher}).`, "term-ok");
       } else {
         window.alert((res && res.error) || "Could not start Datagen.");
         logTerm((res && res.error) || "Could not start Datagen.", "term-err");
@@ -6101,12 +6119,26 @@
   }
   if ($("btn-p3k-spsa-start")) {
     $("btn-p3k-spsa-start").addEventListener("click", async () => {
-      const threads = parseInt($("p3k-spsa-threads").value, 10) || 2;
-      const iters = parseInt($("p3k-spsa-iters").value, 10) || 150;
-      const res = await api("/api/p3k/spsa/start", "POST", { threads, iters, nodes: 12000 });
+      const threads = parseInt($("p3k-spsa-threads").value, 10) || 6;
+      const iters = parseInt($("p3k-spsa-iters").value, 10) || 900;
+      const pairs = ($("p3k-spsa-pairs") && parseInt($("p3k-spsa-pairs").value, 10)) || 10;
+      const bspec = ($("p3k-spsa-budget") && $("p3k-spsa-budget").value) || "t:60";
+      const resume = Boolean($("p3k-spsa-resume") && $("p3k-spsa-resume").checked);
+      const isNodes = bspec.startsWith("n:");
+      const bval = parseInt(bspec.slice(2), 10) || (isNodes ? 12000 : 60);
+      const payload = {
+        threads,
+        iters,
+        pairs,
+        movetime: isNodes ? 0 : bval,
+        nodes: isNodes ? bval : 0,
+        resume,
+      };
+      const res = await api("/api/p3k/spsa/start", "POST", payload);
       if (res && res.ok) {
         renderP3kStatus(res);
-        logTerm(`Started SPSA Search Tuner (${threads}T, nice 15, ${iters} iters).`, "term-ok");
+        const modeTxt = isNodes ? `${bval} nodes` : `${bval}ms/mv`;
+        logTerm(`Started SPSA Search Tuner (${threads}T, ${modeTxt}, ${pairs * 2}g/iter, ${iters} iters${resume ? ", resumed" : ""}).`, "term-ok");
       } else {
         logTerm((res && res.error) || "Could not start SPSA Tuner.", "term-err");
       }

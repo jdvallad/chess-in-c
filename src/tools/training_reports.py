@@ -165,13 +165,35 @@ def backfill_spsa_history():
     st = json.load(open(st_p))
     if st.get("history"):
         return st
-    pat = re.compile(
+    pat_legacy = re.compile(
         r"Iter\s+(\d+)/(\d+)\s*\|\s*\+delta score=([0-9.]+)/([0-9]+)\s*\|\s*(\d+(?:\.\d+)?)s\s*\|\s*RFP=(\d+)\s+Fut=(\d+)\s+LMR=(\d+)\s+Corr=(\d+)"
+    )
+    pat_new = re.compile(
+        r"Iter\s+(\d+)/(\d+)\s*\|\s*\+delta\s+([0-9.]+)/([0-9]+)\s*\|\s*d=([0-9.]+)\s*\([^)]+\)\s*\|\s*(\d+)s\s*\|\s*RFP=(\d+)\s+Impr=\d+\s+Fut=(\d+)\s+Prob=\d+\s+LMR=(\d+)\s+NMP=(\d+)"
     )
     hist = []
     with open(log_p, "r", encoding="utf-8", errors="ignore") as f:
         for line in f:
-            m = pat.search(line)
+            m = pat_new.search(line)
+            if m:
+                sc = float(m.group(3))
+                ng = int(m.group(4))
+                hist.append(
+                    {
+                        "iter": int(m.group(1)),
+                        "plus_score": sc,
+                        "n_games": ng,
+                        "win_pct": round(100.0 * sc / max(1, ng), 1),
+                        "depth": float(m.group(5)),
+                        "elapsed": float(m.group(6)),
+                        "RFPBase": int(m.group(7)),
+                        "FutMult": int(m.group(8)),
+                        "HistLMRDiv": int(m.group(9)),
+                        "NMPDiv": int(m.group(10)),
+                    }
+                )
+                continue
+            m = pat_legacy.search(line)
             if m:
                 sc = float(m.group(3))
                 ng = int(m.group(4))
@@ -308,32 +330,50 @@ def generate_all_reports():
     if sp_st or os.path.exists(sp_file):
         sp_st = sp_st or {}
         sp_json = json.load(open(sp_file)) if os.path.exists(sp_file) else {}
-        params = sp_st.get("params") or sp_json.get("params") or {}
+        params = sp_st.get("best_params") or sp_st.get("params") or sp_json.get("params") or {}
         hist = sp_st.get("history", [])
+        vals = sp_st.get("validations", [])
         avg_win = round(sum(x.get("win_pct", 50.0) for x in hist) / max(1, len(hist)), 1) if hist else 50.0
         rfp = params.get("RFPBase", 75)
         lmr = params.get("HistLMRDiv", 8192)
         small_drift = abs(rfp - 75) <= 2 and abs(lmr - 8192) <= 60
+        mode_s = sp_st.get("mode", sp_json.get("mode", "nodes"))
+        budget_s = sp_st.get("budget", sp_json.get("budget", sp_st.get("nodes", 12000)))
+        budget_lbl = f"{budget_s}ms/mv (Timed)" if mode_s == "time" else f"{budget_s} nodes/mv"
+        best_elo = sp_st.get("best_val_elo", sp_json.get("val_elo"))
+        best_los = sp_st.get("best_val_los", sp_json.get("val_los"))
+        last_elo = sp_st.get("last_val_elo")
+        val_txt = (
+            f"{best_elo:+.1f} Elo (LOS {best_los:.1f}%)"
+            if best_elo is not None and best_los is not None
+            else (f"{last_elo:+.1f} Elo" if last_elo is not None else "Pending (runs every 50 iters)")
+        )
+        it_done = sp_st.get("iter", sp_json.get("iter", 0))
+        diag = (
+            "Notice parameters barely moved from defaults — run timed SPSA for longer convergence."
+            if small_drift
+            else (
+                f"Best validated checkpoint reached {best_elo:+.1f} Elo vs Baseline (LOS {best_los:.1f}%) on {budget_lbl}."
+                if best_elo is not None and best_los is not None
+                else f"Search pruning & LMR constants actively tuning on {budget_lbl}."
+            )
+        )
         rep = {
             "id": "spsa",
             "stage": "Tier 3 · Step 4 · SPSA Search Tuner",
             "title": "SPSA Pruning & LMR Search Calibration Report",
-            "status": "complete" if (sp_st.get("iter", 0) >= 50 or os.path.exists(sp_file)) else "partial",
+            "status": "complete" if (it_done >= 50 or os.path.exists(sp_file)) else "partial",
             "health": "warn" if small_drift else "ok",
             "updated_at": now_str,
-            "summary": f"Completed {sp_st.get('iter', sp_json.get('iter', 0))} SPSA iterations. Parameters loaded automatically by Apex-C.",
+            "summary": f"Completed {it_done} SPSA iterations ({budget_lbl}). Best checkpoint auto-loaded by Apex-C.",
             "metrics": [
-                {"label": "Iterations", "value": f"{sp_st.get('iter', sp_json.get('iter', 0))}"},
-                {"label": "Avg +delta Score", "value": f"{avg_win}%"},
+                {"label": "Iterations / Mode", "value": f"{it_done} ({budget_lbl})"},
+                {"label": "Best Validated vs Base", "value": val_txt},
                 {"label": "RFPBase / FutMult", "value": f"{params.get('RFPBase', 75)} / {params.get('FutMult', 110)}"},
-                {"label": "HistLMRDiv / CorrDiv", "value": f"{params.get('HistLMRDiv', 8192)} / {params.get('CorrDiv', 512)}"},
+                {"label": "HistLMRDiv / NMPDiv", "value": f"{params.get('HistLMRDiv', 8192)} / {params.get('NMPDiv', 6)}"},
             ],
-            "diagnosis": (
-                "Notice parameters barely moved from defaults (legacy small step schedule on v3 NNUE). Re-running SPSA now uses the fixed step schedule & your 1024 v4 NNUE!"
-                if small_drift
-                else "Search pruning & LMR constants actively adapted cleanly to your evaluation function."
-            ),
-            "chart_series": {"history": hist, "params": params},
+            "diagnosis": diag,
+            "chart_series": {"history": hist, "validations": vals, "params": params, "avg_plus_win": avg_win},
             "next_step": "Challenge Apex-C Pure or Apex-C + Syzygy in Elo Lab!",
         }
         _atomic_json(os.path.join(REPORT_DIR, "spsa_report.json"), rep)

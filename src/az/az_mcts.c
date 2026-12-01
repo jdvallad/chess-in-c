@@ -523,9 +523,20 @@ static void az_apply_tactical_wdl_delta(
 
 #define AZ_MAX_NODES_PER_GAME 32768
 #define AZ_MAX_PENDING_LEAVES 4096
-#define AZ_MAX_SAMPLE_QUEUE   32768
-#define AZ_MAX_GAME_SAMPLES   512
+#define AZ_MAX_SAMPLE_QUEUE   16384
+#define AZ_MAX_GAME_SAMPLES   320
+#define AZ_COMPACT_POL        96
 #define AZ_MAX_WORKERS        16
+
+typedef struct az_compact_sample {
+    uint8_t planes[AZ_BOARD_FLOATS];
+    int16_t actions[AZ_COMPACT_POL];
+    float probs[AZ_COMPACT_POL];
+    float wdl[3];
+    float moves_left;
+    uint8_t num_legal;
+    uint8_t is_full_search;
+} az_compact_sample;
 
 enum {
     AZ_JOB_NONE = 0,
@@ -590,7 +601,7 @@ typedef struct az_game_slot {
     int16_t resign_streak;
 
     // Trajectory buffer for current in-progress game (committed when game ends)
-    az_sample *traj;
+    az_compact_sample *traj;
     float (*traj_search_wdl)[3];
     int32_t traj_len;
     int32_t traj_cap;
@@ -605,11 +616,12 @@ struct az_arena {
     az_config cfg;
     u64 rng;
     az_game_slot *slots;
+    int32_t slot_node_cap;
     az_pending_leaf *pending;
     atomic_int pending_count;
     int32_t pending_cap;
 
-    az_sample *sample_queue;
+    az_compact_sample *sample_queue;
     int32_t q_head;
     int32_t q_count;
     int32_t q_cap;
@@ -734,7 +746,8 @@ static bool reroot_slot_to_child(az_arena *arena, az_game_slot *sl, int wid, int
     tmp[0].half_move = (int16_t) sl->game->half_move_count;
 
     int new_used = 1;
-    int max_keep = (AZ_MAX_NODES_PER_GAME * 3) / 4;
+    int cap = (arena->slot_node_cap > 0) ? arena->slot_node_cap : AZ_MAX_NODES_PER_GAME;
+    int max_keep = (cap * 3) / 4;
 
     for (int q = 0; q < new_used; q++) {
         int old_fc = tmp[q].first_child;
@@ -877,11 +890,30 @@ az_arena *az_arena_create(const az_config *cfg) {
     atomic_init(&a->pending_count, 0);
     pthread_mutex_init(&a->queue_mtx, NULL);
 
+    // Right-size node pool & trajectory queues for actual sim/game budgets (saves ~6+ GiB RAM!).
+    int node_cap = AZ_MAX_NODES_PER_GAME;
+    if (cfg->num_games > 8) {
+        int sim_bound = (cfg->full_sims > 0 ? cfg->full_sims : 400) * 38;
+        if (sim_bound < 8192) {
+            sim_bound = 8192;
+        }
+        if (sim_bound > AZ_MAX_NODES_PER_GAME) {
+            sim_bound = AZ_MAX_NODES_PER_GAME;
+        }
+        node_cap = sim_bound;
+    }
+    a->slot_node_cap = node_cap;
+
+    int traj_cap = (cfg->num_games <= 4) ? 32 : AZ_MAX_GAME_SAMPLES;
+    if (cfg->num_games > 4 && a->cfg.max_plies > 0 && a->cfg.max_plies + 8 < traj_cap) {
+        traj_cap = a->cfg.max_plies + 8;
+    }
+
     a->slots = (az_game_slot *) calloc((size_t) cfg->num_games, sizeof(az_game_slot));
     a->pending_cap = AZ_MAX_PENDING_LEAVES;
     a->pending = (az_pending_leaf *) calloc((size_t) a->pending_cap, sizeof(az_pending_leaf));
-    a->q_cap = AZ_MAX_SAMPLE_QUEUE;
-    a->sample_queue = (az_sample *) calloc((size_t) a->q_cap, sizeof(az_sample));
+    a->q_cap = (cfg->num_games <= 4) ? 64 : AZ_MAX_SAMPLE_QUEUE;
+    a->sample_queue = (az_compact_sample *) calloc((size_t) a->q_cap, sizeof(az_compact_sample));
 
     if (!a->slots || !a->pending || !a->sample_queue) {
         az_arena_destroy(a);
@@ -892,9 +924,9 @@ az_arena *az_arena_create(const az_config *cfg) {
         az_game_slot *sl = &a->slots[i];
         sl->rng = az_rng_next(&a->rng) ^ ((u64) (i + 1) * 0x9e3779b97f4a7c15ull);
         sl->game = full_chess_create();
-        sl->pool = (az_node *) calloc(AZ_MAX_NODES_PER_GAME, sizeof(az_node));
-        sl->traj_cap = AZ_MAX_GAME_SAMPLES;
-        sl->traj = (az_sample *) calloc((size_t) sl->traj_cap, sizeof(az_sample));
+        sl->pool = (az_node *) calloc((size_t) a->slot_node_cap, sizeof(az_node));
+        sl->traj_cap = traj_cap;
+        sl->traj = (az_compact_sample *) calloc((size_t) sl->traj_cap, sizeof(az_compact_sample));
         sl->traj_search_wdl = (float (*)[3]) calloc((size_t) sl->traj_cap, sizeof(float[3]));
         if (!sl->game || !sl->pool || !sl->traj || !sl->traj_search_wdl) {
             az_arena_destroy(a);
@@ -909,9 +941,9 @@ az_arena *az_arena_create(const az_config *cfg) {
         if (ncpu < 1) {
             ncpu = 1;
         }
-        // Leave 2 threads for PyTorch/CUDA host DMA; use up to 10 C MCTS worker threads on 12T CPUs
-        long target = (ncpu > 4) ? (ncpu - 2) : ncpu;
-        req_threads = (int) (target > 10 ? 10 : target);
+        // Leave headroom for OS/desktop + PyTorch/CUDA DMA (up to 8 C MCTS workers on 12T+ CPUs)
+        long target = (ncpu > 6) ? (ncpu - 4) : ((ncpu > 2) ? (ncpu - 1) : ncpu);
+        req_threads = (int) (target > 8 ? 8 : target);
     }
     if (cfg->num_games < 8) {
         req_threads = 1;
@@ -929,7 +961,7 @@ az_arena *az_arena_create(const az_config *cfg) {
     a->num_workers = req_threads - 1;
 
     for (int t = 0; t < a->num_threads; t++) {
-        a->worker_tmp[t] = (az_node *) malloc(AZ_MAX_NODES_PER_GAME * sizeof(az_node));
+        a->worker_tmp[t] = (az_node *) malloc((size_t) a->slot_node_cap * sizeof(az_node));
         if (!a->worker_tmp[t]) {
             az_arena_destroy(a);
             return NULL;
@@ -1481,7 +1513,8 @@ static void apply_evals_range(az_arena *arena, int g_start, int g_end) {
                 az_apply_tactical_wdl_delta(&leaf->board, &w, &d, &l);
             }
 
-            if (!leaf->expanded && sl->pool_used + pl->num_legal <= AZ_MAX_NODES_PER_GAME) {
+            int node_cap = (arena->slot_node_cap > 0) ? arena->slot_node_cap : AZ_MAX_NODES_PER_GAME;
+            if (!leaf->expanded && sl->pool_used + pl->num_legal <= node_cap) {
                 leaf->first_child = sl->pool_used;
                 leaf->num_children = (int16_t) pl->num_legal;
                 for (int c = 0; c < pl->num_legal; c++) {
@@ -1632,7 +1665,10 @@ static void compute_root_policy(
     }
 }
 
-static void push_sample_queue(az_arena *arena, const az_sample *s) {
+static void push_sample_queue(az_arena *arena, const az_compact_sample *s) {
+    if (arena->q_cap <= 0) {
+        return;
+    }
     if (arena->q_count >= arena->q_cap) {
         arena->q_head = (arena->q_head + 1) % arena->q_cap;
         arena->q_count--;
@@ -1672,22 +1708,62 @@ static void step_moves_range(az_arena *arena, int wid, int g_start, int g_end) {
                 rl = root->l_sum * inv;
             }
 
-            // Record training sample in trajectory buffer
+            // Record compact training sample in trajectory buffer (saves ~4 GiB host RAM!)
             if (sl->traj_len < sl->traj_cap) {
                 int k = sl->traj_len++;
-                az_sample *sp = &sl->traj[k];
+                az_compact_sample *sp = &sl->traj[k];
                 memset(sp, 0, sizeof(*sp));
+                float float_planes[AZ_BOARD_FLOATS];
                 int is_rep = (position_frequency(sl->game) >= 2) ? 1 : 0;
                 az_encode_board_ctx(
-                    sl->game->game, (int) sl->game->half_move_count, is_rep, sp->planes);
-                sp->num_legal = root->num_children;
-                for (int i = 0; i < root->num_children; i++) {
-                    sp->actions[i] = sl->pool[root->first_child + i].action_from_parent;
-                    sp->probs[i] = probs[i];
+                    sl->game->game, (int) sl->game->half_move_count, is_rep, float_planes);
+                for (int j = 0; j < AZ_BOARD_FLOATS; j++) {
+                    float v = float_planes[j] * 255.0f;
+                    sp->planes[j] = (v <= 0.0f) ? 0u : (v >= 255.0f ? 255u : (uint8_t) (v + 0.5f));
                 }
+
+                int nc = (int) root->num_children;
+                if (nc <= AZ_COMPACT_POL) {
+                    sp->num_legal = (uint8_t) nc;
+                    for (int i = 0; i < nc; i++) {
+                        sp->actions[i]
+                            = (int16_t) sl->pool[root->first_child + i].action_from_parent;
+                        sp->probs[i] = probs[i];
+                    }
+                } else {
+                    int order[MAX_LEGAL_MOVES];
+                    for (int i = 0; i < nc; i++) {
+                        order[i] = i;
+                    }
+                    for (int ks = 0; ks < AZ_COMPACT_POL; ks++) {
+                        int bp = ks;
+                        for (int j = ks + 1; j < nc; j++) {
+                            if (probs[order[j]] > probs[order[bp]]) {
+                                bp = j;
+                            }
+                        }
+                        int tmp_i = order[ks];
+                        order[ks] = order[bp];
+                        order[bp] = tmp_i;
+                    }
+                    double psum = 0.0;
+                    for (int i = 0; i < AZ_COMPACT_POL; i++) {
+                        psum += (double) probs[order[i]];
+                    }
+                    float inv_ps = (psum > 1e-9) ? (float) (1.0 / psum)
+                                                 : (1.0f / (float) AZ_COMPACT_POL);
+                    sp->num_legal = (uint8_t) AZ_COMPACT_POL;
+                    for (int i = 0; i < AZ_COMPACT_POL; i++) {
+                        int ci = order[i];
+                        sp->actions[i]
+                            = (int16_t) sl->pool[root->first_child + ci].action_from_parent;
+                        sp->probs[i] = (psum > 1e-9) ? (probs[ci] * inv_ps) : inv_ps;
+                    }
+                }
+
                 sp->wdl[0] = is_flipped(sl->game->game) ? 1.0f : 0.0f;
                 sp->moves_left = (float) sl->game->move_count;
-                sp->is_full_search = sl->is_full_search;
+                sp->is_full_search = sl->is_full_search ? 1u : 0u;
                 sl->traj_search_wdl[k][0] = rw;
                 sl->traj_search_wdl[k][1] = rd;
                 sl->traj_search_wdl[k][2] = rl;
@@ -1808,7 +1884,7 @@ static void step_moves_range(az_arena *arena, int wid, int g_start, int g_end) {
 
             // Finalize Q-Blended WDL & Moves-Left targets on all trajectory samples!
             for (int k = 0; k < sl->traj_len; k++) {
-                az_sample *sp = &sl->traj[k];
+                az_compact_sample *sp = &sl->traj[k];
                 bool was_black = (sp->wdl[0] > 0.5f);
                 int stm_res = was_black ? -white_outcome : white_outcome;
                 float ow = (stm_res > 0) ? 1.0f : 0.0f;
@@ -1907,12 +1983,59 @@ int az_arena_step_moves(az_arena *arena, int auto_reset, int32_t *out_white_wins
 }
 
 int az_arena_pop_samples(az_arena *arena, az_sample *out_buf, int max_samples) {
-    if (!arena || !out_buf || max_samples <= 0) {
+    if (!arena || !out_buf || max_samples <= 0 || arena->q_cap <= 0) {
+        return 0;
+    }
+    int n = (max_samples < arena->q_count) ? max_samples : arena->q_count;
+    const float inv255 = 1.0f / 255.0f;
+    for (int i = 0; i < n; i++) {
+        const az_compact_sample *src = &arena->sample_queue[arena->q_head];
+        az_sample *dst = &out_buf[i];
+        memset(dst, 0, sizeof(*dst));
+        for (int j = 0; j < AZ_BOARD_FLOATS; j++) {
+            dst->planes[j] = (float) src->planes[j] * inv255;
+        }
+        int nl = (int) src->num_legal;
+        if (nl > AZ_COMPACT_POL) {
+            nl = AZ_COMPACT_POL;
+        }
+        dst->num_legal = nl;
+        for (int j = 0; j < nl; j++) {
+            dst->actions[j] = (int32_t) src->actions[j];
+            dst->probs[j] = src->probs[j];
+        }
+        dst->wdl[0] = src->wdl[0];
+        dst->wdl[1] = src->wdl[1];
+        dst->wdl[2] = src->wdl[2];
+        dst->moves_left = src->moves_left;
+        dst->is_full_search = (int32_t) src->is_full_search;
+        arena->q_head = (arena->q_head + 1) % arena->q_cap;
+        arena->q_count--;
+    }
+    return n;
+}
+
+int az_arena_pop_samples_compact(az_arena *arena, int max_samples, uint8_t *out_planes_u8,
+    int16_t *out_actions, float *out_probs, uint8_t *out_pol_n, float *out_wdl, float *out_ml,
+    uint8_t *out_is_full) {
+    if (!arena || max_samples <= 0 || arena->q_cap <= 0 || !out_planes_u8 || !out_actions
+        || !out_probs || !out_pol_n || !out_wdl || !out_ml || !out_is_full) {
         return 0;
     }
     int n = (max_samples < arena->q_count) ? max_samples : arena->q_count;
     for (int i = 0; i < n; i++) {
-        out_buf[i] = arena->sample_queue[arena->q_head];
+        const az_compact_sample *src = &arena->sample_queue[arena->q_head];
+        memcpy(out_planes_u8 + (size_t) i * AZ_BOARD_FLOATS, src->planes, AZ_BOARD_FLOATS);
+        int16_t *da = out_actions + (size_t) i * AZ_COMPACT_POL;
+        float *dp = out_probs + (size_t) i * AZ_COMPACT_POL;
+        memcpy(da, src->actions, AZ_COMPACT_POL * sizeof(int16_t));
+        memcpy(dp, src->probs, AZ_COMPACT_POL * sizeof(float));
+        out_pol_n[i] = src->num_legal;
+        out_wdl[i * 3 + 0] = src->wdl[0];
+        out_wdl[i * 3 + 1] = src->wdl[1];
+        out_wdl[i * 3 + 2] = src->wdl[2];
+        out_ml[i] = src->moves_left;
+        out_is_full[i] = src->is_full_search;
         arena->q_head = (arena->q_head + 1) % arena->q_cap;
         arena->q_count--;
     }

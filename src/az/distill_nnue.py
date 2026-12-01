@@ -91,7 +91,7 @@ def extract_nnue_features_chunk(planes_12: np.ndarray):
     kb_opp, hm_opp = king_bucket_and_hm(ksq_opp)
 
     # Phase bucket: clamp((total_pieces - 2) // 4, 0, 7)
-    piece_counts = flat.sum(axis=(1, 2)).astype(np.int32)
+    piece_counts = (flat > 0).sum(axis=(1, 2)).astype(np.int32)
     buckets = np.clip((piece_counts - 2) // 4, 0, NNUE_BUCKETS - 1)
 
     # Vectorized sparse extraction of up to 32 pieces per board
@@ -237,7 +237,7 @@ def main():
         if os.path.exists(args.out):
             print(f"[Distill] Refusing --init-untrained: {args.out} already exists!", file=sys.stderr)
             return 0
-        net = QuantizedNNUEv3()
+        net = FactorizedKingBucketNNUE()
         net.export_quantized(args.out)
         write_st(
             "skipped_untrained", False, 0.0,
@@ -304,14 +304,23 @@ def main():
             with torch.no_grad():
                 for i in range(0, end - off, infer_bs):
                     j = min(end - off, i + infer_bs)
-                    xb = torch.from_numpy(p_chunk[i:j]).to(device, dtype=torch.float16 if use_amp else torch.float32)
+                    arr = p_chunk[i:j]
+                    xb = torch.from_numpy(arr).to(device)
+                    if arr.dtype == np.uint8:
+                        xb = xb.float().mul_(1.0 / 255.0)
+                    else:
+                        xb = xb.float()
                     if use_amp:
-                        xb = xb.to(memory_format=torch.channels_last)
+                        xb = xb.to(dtype=torch.float16, memory_format=torch.channels_last)
                     _pol, wdl_logits, _ml = teacher(xb)
                     probs = F.softmax(wdl_logits.float(), dim=-1)
                     # Expected score in [0, 1]: P(Win) + 0.5 * P(Draw)
                     exp_s = probs[:, 0] + 0.5 * probs[:, 1]
                     t_scores[i:j] = exp_s.cpu().numpy()
+
+            if not np.isfinite(t_scores).all():
+                bad = int((~np.isfinite(t_scores)).sum())
+                raise RuntimeError(f"Non-finite teacher WDL inference output ({bad}/{len(t_scores)} samples)")
 
             # Blend teacher expected score with replay game WDL outcome
             game_s = np.clip(w_chunk[:, 0] + 0.5 * w_chunk[:, 1], 0.0, 1.0)
@@ -397,6 +406,9 @@ def main():
                 v_cp = net(val_stm, val_opp, val_bkt)
                 v_wp = torch.sigmoid(v_cp * eval_scale_k)
                 val_loss = float(F.mse_loss(v_wp, val_tgt).item())
+
+            if not np.isfinite(val_loss):
+                raise RuntimeError("Validation loss became non-finite! Aborting distillation before exporting broken weights.")
 
             if val_loss < best_val:
                 best_val = val_loss

@@ -137,6 +137,19 @@ def load_az_lib(lib_path=None):
     ]
     lib.az_arena_pop_samples.restype = ctypes.c_int
 
+    lib.az_arena_pop_samples_compact.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_uint8),
+        ctypes.POINTER(ctypes.c_int16),
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.POINTER(ctypes.c_uint8),
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.POINTER(ctypes.c_uint8),
+    ]
+    lib.az_arena_pop_samples_compact.restype = ctypes.c_int
+
     lib.az_arena_pending_samples.argtypes = [ctypes.c_void_p]
     lib.az_arena_pending_samples.restype = ctypes.c_int
 
@@ -279,49 +292,44 @@ class AzArena:
         return fin, ww.value, dr.value, bw.value, pl.value
 
     def pop_samples_compact(self, max_samples: int = 4096):
-        """Drain completed samples directly into compact vectorized NumPy arrays."""
+        """Drain completed samples directly from C into compact vectorized NumPy arrays."""
         pending = int(self.lib.az_arena_pending_samples(self.ptr))
         if pending <= 0:
             return None
         take = min(pending, max_samples)
-        arr = (AzSample * take)()
-        got = int(self.lib.az_arena_pop_samples(self.ptr, arr, take))
+
+        planes_u8 = np.empty((take, AZ_PLANES, 8, 8), dtype=np.uint8)
+        pol_acts = np.empty((take, REPLAY_MAX_POL), dtype=np.int16)
+        pol_probs_f32 = np.empty((take, REPLAY_MAX_POL), dtype=np.float32)
+        pol_n = np.empty((take,), dtype=np.uint8)
+        wdl = np.empty((take, 3), dtype=np.float32)
+        ml = np.empty((take,), dtype=np.float32)
+        is_full = np.empty((take,), dtype=np.uint8)
+
+        got = int(
+            self.lib.az_arena_pop_samples_compact(
+                self.ptr,
+                take,
+                planes_u8.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
+                pol_acts.ctypes.data_as(ctypes.POINTER(ctypes.c_int16)),
+                pol_probs_f32.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+                pol_n.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
+                wdl.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+                ml.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+                is_full.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
+            )
+        )
         if got <= 0:
             return None
-
-        planes_u8 = np.empty((got, AZ_PLANES, 8, 8), dtype=np.uint8)
-        pol_acts = np.zeros((got, REPLAY_MAX_POL), dtype=np.int16)
-        pol_probs = np.zeros((got, REPLAY_MAX_POL), dtype=np.float16)
-        pol_n = np.zeros((got,), dtype=np.uint8)
-        wdl = np.empty((got, 3), dtype=np.float32)
-        ml = np.empty((got,), dtype=np.float32)
-        is_full = np.empty((got,), dtype=np.uint8)
-
-        for i in range(got):
-            s = arr[i]
-            p_arr = np.ctypeslib.as_array(s.planes).reshape(AZ_PLANES, 8, 8)
-            planes_u8[i] = np.clip(np.rint(p_arr * 255.0), 0.0, 255.0).astype(np.uint8)
-
-            nl = int(s.num_legal)
-            acts = np.ctypeslib.as_array(s.actions)[:nl]
-            probs = np.ctypeslib.as_array(s.probs)[:nl]
-            if nl > REPLAY_MAX_POL:
-                top_idx = np.argpartition(probs, -REPLAY_MAX_POL)[-REPLAY_MAX_POL:]
-                acts = acts[top_idx]
-                probs = probs[top_idx]
-                ps = float(probs.sum())
-                if ps > 1e-8:
-                    probs = probs / ps
-                nl = REPLAY_MAX_POL
-            if nl > 0:
-                pol_acts[i, :nl] = acts.astype(np.int16, copy=False)
-                pol_probs[i, :nl] = probs.astype(np.float16, copy=False)
-            pol_n[i] = nl
-            wdl[i] = np.ctypeslib.as_array(s.wdl)
-            ml[i] = float(s.moves_left)
-            is_full[i] = 1 if s.is_full_search else 0
-
-        return planes_u8, pol_acts, pol_probs, pol_n, wdl, ml, is_full
+        return (
+            planes_u8[:got],
+            pol_acts[:got],
+            pol_probs_f32[:got].astype(np.float16),
+            pol_n[:got],
+            wdl[:got],
+            ml[:got],
+            is_full[:got],
+        )
 
     def pop_samples(self, max_samples: int = 2048):
         pending = int(self.lib.az_arena_pending_samples(self.ptr))

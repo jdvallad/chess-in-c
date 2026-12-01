@@ -1,20 +1,24 @@
 {
-  "iter": 300,
+  "iter": 550,
+  "mode": "time",
+  "budget": 60,
+  "val_elo": 82.6,
+  "val_los": 99.3,
   "params": {
-    "RFPBase": 76,
-    "RFPImpr": 15,
-    "FutMult": 109,
-    "FutBase": 69,
-    "ProbCutM": 190,
-    "AspDelta": 25,
+    "RFPBase": 97,
+    "RFPImpr": 16,
+    "FutMult": 93,
+    "FutBase": 65,
+    "ProbCutM": 188,
+    "AspDelta": 22,
     "SEDepth": 7,
-    "SEDblM": 35,
-    "HistPrune": 2386,
-    "HistLMRDiv": 8232,
-    "RazMargin": 240,
-    "CorrDiv": 514,
-    "LMRCapDiv": 6162,
-    "NMPDiv": 6
+    "SEDblM": 29,
+    "HistPrune": 1689,
+    "HistLMRDiv": 7529,
+    "RazMargin": 221,
+    "CorrDiv": 461,
+    "LMRCapDiv": 5179,
+    "NMPDiv": 4
   },
-  "updated_at": "2026-11-25 21:58:03"
+  "updated_at": "2026-11-30 16:57:11"
 }

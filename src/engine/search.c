@@ -12,8 +12,11 @@
 #include "engine/eval.h"
 #include "engine/nnue.h"
 #include "engine/see.h"
+#include "engine/syzygy.h"
 #include "engine/tt.h"
 #include "engine/zobrist.h"
+
+#define TB_WIN_SCORE 20000
 
 #include <math.h>
 #include <pthread.h>
@@ -1180,6 +1183,27 @@ static int alphabeta(search_worker *w, chess *board, u64 hash, int depth, int al
         }
     }
 
+    if (w->eng->use_syzygy && !tt_hit && ply > 0 && excluded_tag == 0u && half_move == 0
+        && syzygy_max_pieces() >= 3 && syzygy_piece_count(board) <= syzygy_max_pieces()) {
+        syzygy_wdl tb_wdl = SYZYGY_WDL_DRAW;
+        if (syzygy_probe_wdl(board, half_move, &tb_wdl)) {
+            int tb_val = 0;
+            u8 tb_bound = TT_EXACT;
+            if (tb_wdl == SYZYGY_WDL_WIN) {
+                tb_val = TB_WIN_SCORE - ply;
+                tb_bound = TT_LOWER;
+            } else if (tb_wdl == SYZYGY_WDL_LOSS) {
+                tb_val = -TB_WIN_SCORE + ply;
+                tb_bound = TT_UPPER;
+            }
+            if (tb_bound == TT_EXACT || (tb_bound == TT_LOWER && tb_val >= beta)
+                || (tb_bound == TT_UPPER && tb_val <= alpha)) {
+                tt_store(w->eng, hash, 0u, tb_val, TT_EVAL_NONE, depth, tb_bound);
+                return tb_val;
+            }
+        }
+    }
+
     if (ply + 1 < MAX_PLY) {
         w->killers[ply + 1][0] = NULL_MOVE;
         w->killers[ply + 1][1] = NULL_MOVE;
@@ -1934,6 +1958,25 @@ search_result engine_search_timed(
     u64 root_hash = engine_hash_board(&mw->root_board);
     mw->path[path_len] = root_hash;
     int root_side = is_flipped(&mw->root_board) ? 1 : 0;
+
+    if (eng->use_syzygy && !eng->limit_strength && syzygy_max_pieces() >= 3
+        && syzygy_piece_count(&mw->root_board) <= syzygy_max_pieces()) {
+        u64 tb_move = NULL_MOVE;
+        int tb_score = 0;
+        syzygy_wdl tb_wdl = SYZYGY_WDL_DRAW;
+        if (syzygy_probe_root(game, true, &tb_move, &tb_score, &tb_wdl) && tb_move != NULL_MOVE) {
+            double elapsed = wall_time_sec() - start_time;
+            if (eng->info_cb) {
+                eng->info_cb(1, tb_score, 1ull, elapsed, &tb_move, 1, eng->info_user_data);
+            }
+            res.best_move = tb_move;
+            res.score_cp = tb_score;
+            res.depth_reached = 1;
+            res.nodes = 1ull;
+            res.elapsed_sec = elapsed;
+            return res;
+        }
+    }
 
     bool use_smp
         = (eng->num_threads > 1) && (max_depth >= 5) && (!mw->time_limited || time_ms >= 50);

@@ -182,9 +182,9 @@ def main():
     ap.add_argument("--hidden", type=int, default=1024)
     ap.add_argument("--epochs", type=int, default=24)
     ap.add_argument("--batch-size", type=int, default=8192)
-    ap.add_argument("--lr", type=float, default=0.003)
+    ap.add_argument("--lr", type=float, default=0.0018)
     ap.add_argument("--eval-blend", type=float, default=0.75)
-    ap.add_argument("--max-steps-per-epoch", type=int, default=4000)
+    ap.add_argument("--max-steps-per-epoch", type=int, default=2500)
     ap.add_argument("--init-untrained", action="store_true",
                     help="Export an untrained random v4 net ONLY if --out does not already exist (Skip Compute).")
     args = ap.parse_args()
@@ -257,17 +257,20 @@ def main():
         f"arch=(16x768)->{args.hidden}x2->8 | device={device}"
     )
 
-    n_val = min(65536, max(512, n_total // 20))
+    n_val_target = min(65536, max(512, n_total // 20))
+    val_stride = max(20, n_total // n_val_target)
+    val_idx = np.arange(0, n_total, val_stride, dtype=np.int64)[:n_val_target]
+    n_val = len(val_idx)
     n_trn = n_total - n_val
     rng = np.random.default_rng(42)
 
     net = BigFactorizedNNUEv4(hidden=args.hidden).to(device)
-    opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=1e-5)
+    opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=1e-4)
     eval_k = 1.0 / 400.0
     blend = float(args.eval_blend)
 
-    # Pre-decode validation set once
-    val_recs = mm[n_trn : n_trn + n_val]
+    # Pre-decode uniformly strided validation set once (fair across appended Pass-1 / Pass-2 data)
+    val_recs = mm[val_idx]
     v_stm, v_opp, v_bkt = decode_batch_to_v4_features(val_recs["board"])
     v_ev = 1.0 / (1.0 + np.exp(-val_recs["score_cp"].astype(np.float32) * eval_k))
     v_wdl = val_recs["result"].astype(np.float32) * 0.5
@@ -277,6 +280,7 @@ def main():
     v_bkt_t = torch.from_numpy(v_bkt).to(device, dtype=torch.long)
 
     best_val = 1e9
+    best_epoch = 0
     best_state = None
     steps_per_ep = min(args.max_steps_per_epoch, max(1, n_trn // args.batch_size))
 
@@ -288,7 +292,10 @@ def main():
         net.train()
         loss_sum = 0.0
         for _ in range(steps_per_ep):
-            idx = rng.integers(0, n_trn, size=args.batch_size)
+            idx = rng.integers(0, n_total, size=args.batch_size)
+            on_val = (idx % val_stride == 0) & ((idx // val_stride) < n_val)
+            if np.any(on_val):
+                idx[on_val] = np.where(idx[on_val] > 0, idx[on_val] - 1, 1)
             batch = mm[idx]
             s_f, o_f, bk = decode_batch_to_v4_features(batch["board"])
             ev_s = 1.0 / (1.0 + np.exp(-batch["score_cp"].astype(np.float32) * eval_k))
@@ -304,6 +311,7 @@ def main():
             pred_wp = torch.sigmoid(net(bs, bo, bb) * eval_k)
             loss = F.mse_loss(pred_wp, bt)
             loss.backward()
+            torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
             opt.step()
             net.clamp_quant_bounds()
             loss_sum += float(loss.item())
@@ -312,8 +320,11 @@ def main():
         with torch.no_grad():
             vp = torch.sigmoid(net(v_stm_t, v_opp_t, v_bkt_t) * eval_k)
             val_mse = float(F.mse_loss(vp, v_tgt).item())
+        if not np.isfinite(val_mse):
+            raise RuntimeError("Validation MSE became non-finite! Aborting export.")
         if val_mse < best_val:
             best_val = val_mse
+            best_epoch = ep
             best_state = {k: v.detach().cpu().clone() for k, v in net.state_dict().items()}
             net.export_v4(args.out)
 
@@ -356,7 +367,7 @@ def main():
         args.epochs,
         100.0,
         f"Big NNUE v4 ({args.hidden}-wide) exported to {args.out}! Best val MSE={best_val:.5f}",
-        {"total_positions": n_total, "best_val_mse": round(best_val, 5)},
+        {"total_positions": n_total, "best_epoch": best_epoch, "best_val_mse": round(best_val, 5)},
     )
     try:
         import training_reports

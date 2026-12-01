@@ -117,6 +117,9 @@ int az_arena_step_moves(az_arena *arena, int auto_reset, int32_t *out_white_wins
 
 // Drain completed training samples from the arena queue (up to `max_samples`).
 int az_arena_pop_samples(az_arena *arena, az_sample *out_buf, int max_samples);
+int az_arena_pop_samples_compact(az_arena *arena, int max_samples, uint8_t *out_planes_u8,
+    int16_t *out_actions, float *out_probs, uint8_t *out_pol_n, float *out_wdl, float *out_ml,
+    uint8_t *out_is_full);
 int az_arena_pending_samples(const az_arena *arena);
 
 // Live inspection & single-move UCI extraction for game `game_idx`.

@@ -19,7 +19,7 @@ import torch.nn.functional as F
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from mcts_bindings import AzArena, AzConfig
-from model import load_checkpoint
+from model import load_checkpoint, warmup_model_cuda
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
@@ -27,7 +27,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 class TitanChild:
     """Lightweight UCI client wrapping `build/chess_uci` for parallel CPU search."""
 
-    def __init__(self, nnue_path: str = ""):
+    def __init__(self, nnue_path: str = "", threads: int = 4):
         bin_path = os.path.join(ROOT, "build", "chess_uci")
         self.p = subprocess.Popen(
             [bin_path],
@@ -40,8 +40,9 @@ class TitanChild:
         )
         self._send("uci")
         self._wait("uciok")
-        self._send("setoption name Threads value 4")
+        self._send(f"setoption name Threads value {max(1, min(16, int(threads)))}")
         self._send("setoption name Hash value 64")
+        self._send("setoption name OwnBook value false")
         if nnue_path and os.path.exists(nnue_path):
             self._send(f"setoption name EvalFile value {nnue_path}")
         self._send("isready")
@@ -110,10 +111,13 @@ class HybridBossUci:
     def __init__(self):
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.use_amp = self.device.type == "cuda"
+        if self.use_amp:
+            torch.backends.cudnn.benchmark = True
         self.mode = "dual_brain"
         self.ckpt_path = os.path.join(ROOT, "data", "az", "latest.pt")
         self.nnue_v4_path = os.path.join(ROOT, "data", "chess_net_zero_v4.nnue")
         self.simulations = 800
+        self.threads = 4
         self.fen = None
         self.moves = ""
         self.model = None
@@ -122,16 +126,15 @@ class HybridBossUci:
         self.col_arange = torch.arange(512, device=self.device, dtype=torch.int32)
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
 
-    def _ensure_ready(self):
-        if self.titan is None:
-            nnue = self.nnue_v4_path if self.mode == "distilled_nnue" else ""
-            self.titan = TitanChild(nnue_path=nnue)
+    def _ensure_az_ready(self):
         if self.mode != "distilled_nnue" and self.model is None and os.path.exists(self.ckpt_path):
             m, _ = load_checkpoint(self.ckpt_path, self.device)
             if self.use_amp:
                 m = m.half().to(memory_format=torch.channels_last)
             m.eval()
             self.model = m
+            if self.use_amp:
+                warmup_model_cuda(self.model, self.device)
             cfg = AzConfig(
                 num_games=1, fast_sims=self.simulations, full_sims=self.simulations,
                 full_search_prob=1.0, c_puct=1.75, fpu_reduction=0.25, dirichlet_alpha=0.30,
@@ -140,6 +143,12 @@ class HybridBossUci:
                 resign_threshold=0.0, tactical_mode=1,
             )
             self.arena = AzArena(cfg, pinned_torch=torch if self.use_amp else None)
+
+    def _ensure_ready(self):
+        if self.titan is None:
+            nnue = self.nnue_v4_path if self.mode == "distilled_nnue" else ""
+            self.titan = TitanChild(nnue_path=nnue, threads=self.threads)
+        self._ensure_az_ready()
 
     @torch.no_grad()
     def _az_search(self, movetime_ms: int):
@@ -186,11 +195,12 @@ class HybridBossUci:
             print(f"bestmove {bm}", flush=True)
             return
 
-        # Run CPU Titan-C Multi-PV + GPU Zero-C v2 MCTS simultaneously!
+        # Run CPU Titan-C Multi-PV + GPU Zero-C v2 MCTS simultaneously within movetime_ms budget!
+        sub_ms = max(80, movetime_ms - 50)
         fut_titan = self.pool.submit(
-            self.titan.search_multipv, self.fen, self.moves, max(250, movetime_ms - 80), 4
+            self.titan.search_multipv, self.fen, self.moves, sub_ms, 4
         )
-        fut_az = self.pool.submit(self._az_search, max(250, movetime_ms - 80))
+        fut_az = self.pool.submit(self._az_search, sub_ms)
         t_best, t_pvs = fut_titan.result()
         az_best, az_scores, az_wdl = fut_az.result()
 
@@ -238,18 +248,39 @@ class HybridBossUci:
                 print(f"id name Titan-Zero Hybrid ({self.mode})", flush=True)
                 print("id author Chess-in-C", flush=True)
                 print("option name HybridMode type string default dual_brain", flush=True)
+                print("option name Threads type spin default 4 min 1 max 16", flush=True)
+                print("option name Simulations type spin default 800 min 16 max 8192", flush=True)
                 print("uciok", flush=True)
             elif line == "isready":
+                self._ensure_az_ready()
                 print("readyok", flush=True)
             elif line == "ucinewgame":
                 self.fen = None
                 self.moves = ""
+                if self.arena is not None:
+                    self.arena.lib.az_arena_reset_game(self.arena.ptr, 0, None)
             elif line.startswith("setoption "):
                 parts = line.split(" name ", 1)
                 if len(parts) == 2 and " value " in parts[1]:
                     name, val = [x.strip() for x in parts[1].split(" value ", 1)]
                     if name == "HybridMode" and val in ("dual_brain", "neural_lmr", "omega_mcts", "distilled_nnue"):
                         self.mode = val
+                    elif name == "Threads":
+                        try:
+                            self.threads = max(1, min(16, int(val)))
+                            if self.titan is not None:
+                                self.titan._send(f"setoption name Threads value {self.threads}")
+                        except ValueError:
+                            pass
+                    elif name == "Simulations":
+                        try:
+                            self.simulations = max(16, min(8192, int(val)))
+                            if self.arena is not None:
+                                self.arena.close()
+                                self.arena = None
+                                self._ensure_az_ready()
+                        except ValueError:
+                            pass
             elif line.startswith("position "):
                 p = line[9:].strip()
                 if " moves " in p:

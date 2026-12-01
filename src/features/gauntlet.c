@@ -228,8 +228,9 @@ bool gauntlet_level_available(const gauntlet *g, int level) {
         return detect_apex_available() && forge_begun && (has_dg || access("data/titan_v6_1024.nnue", R_OK) == 0);
     }
     if (level == GAUNTLET_APEX_SYZYGY_LEVEL) {
+        (void) g;
         return detect_apex_available() && forge_begun && (has_dg || access("data/titan_v6_1024.nnue", R_OK) == 0)
-               && g && g->sf_path[0] != '\0' && syzygy_installed_pieces() >= 3;
+               && syzygy_installed_pieces() >= 3;
     }
     return false;
 }
@@ -571,7 +572,7 @@ static void *worker_main(void *arg) {
     snprintf(az_ckpt, sizeof(az_ckpt), "%s", g->cfg_calc_az_ckpt);
     pthread_mutex_unlock(&g->mu);
 
-    engine *c_eng = engine_create(8);
+    engine *c_eng = engine_create(64);
     engine_set_use_book(c_eng, false); // Pure search calibration (openings come from g_openings[])
     uci_engine *sf = NULL;
     if (init_vs_sf && g->sf_path[0]) {
@@ -597,9 +598,7 @@ static void *worker_main(void *arg) {
                     use_ckpt = "data/az/latest.pt";
                 }
             }
-            bool is_v1 = (strstr(use_ckpt, "az_v1") != NULL);
-            bool is_toy = (strstr(use_ckpt, "az_toy") != NULL);
-            uci_set_option(az, "Simulations", is_v1 ? "1000" : (is_toy ? "300" : "600"));
+            uci_set_option(az, "Simulations", "8192");
             uci_set_option(az, "Checkpoint", use_ckpt);
         }
     }
@@ -612,11 +611,11 @@ static void *worker_main(void *arg) {
                                    : ((init_lvl == GAUNTLET_HYBRID_OMEGA_LEVEL) ? "omega_mcts"
                                                                                 : "dual_brain");
             uci_set_option(hyb, "HybridMode", mode);
+            uci_set_option(hyb, "Threads", "1");
+            uci_set_option(hyb, "Simulations", "8192");
         }
     }
     uci_engine *apex = NULL;
-    uci_engine *apex_tb = NULL;
-    int apex_syz_pieces = 0;
     if ((is_gauntlet_apex_level(init_lvl) || init_lvl == GAUNTLET_HYBRID_NNUE_LEVEL)
         && detect_apex_available()) {
         apex = uci_create("build/chess_uci");
@@ -626,21 +625,18 @@ static void *worker_main(void *arg) {
             uci_set_option(apex, "OwnBook", "false");
             if (init_lvl == GAUNTLET_HYBRID_NNUE_LEVEL) {
                 uci_set_option(apex, "EvalFile", "data/chess_net_zero_v4.nnue");
+                uci_set_option(apex, "UseSyzygy", "false");
             } else {
                 if (access(NNUE_V4_FILE, R_OK) == 0) {
                     uci_set_option(apex, "EvalFile", NNUE_V4_FILE);
                 }
                 (void) uci_apply_spsa_file(apex, "data/spsa_best.json");
-            }
-        }
-        if (init_lvl == GAUNTLET_APEX_SYZYGY_LEVEL && g->sf_path[0] && syzygy_installed_pieces() >= 3) {
-            apex_tb = uci_create(g->sf_path);
-            if (apex_tb) {
-                uci_set_option(apex_tb, "Threads", "1");
-                uci_set_option(apex_tb, "Hash", "16");
-                uci_set_option(apex_tb, "SyzygyPath", SYZYGY_DEFAULT_DIR);
-                uci_set_option(apex_tb, "SyzygyProbeDepth", "1");
-                apex_syz_pieces = syzygy_installed_pieces();
+                if (init_lvl == GAUNTLET_APEX_SYZYGY_LEVEL && syzygy_installed_pieces() >= 3) {
+                    uci_set_option(apex, "SyzygyPath", SYZYGY_DEFAULT_DIR);
+                    uci_set_option(apex, "UseSyzygy", "true");
+                } else {
+                    uci_set_option(apex, "UseSyzygy", "false");
+                }
             }
         }
     }
@@ -704,9 +700,6 @@ static void *worker_main(void *arg) {
         if (apex) {
             uci_new_game(apex);
         }
-        if (apex_tb) {
-            uci_new_game(apex_tb);
-        }
 
         pthread_mutex_lock(&g->mu);
         worker_snapshot *ws = &g->status.workers[wid];
@@ -749,22 +742,24 @@ static void *worker_main(void *arg) {
             int eval_w = 0;
             if (subj_turn) {
                 if (is_gauntlet_az_level(lvl) && az) {
-                    uci_search_result ur = uci_search(az, game, false, 0, 750);
+                    uci_search_result ur = uci_search(az, game, false, 0, sf_ms);
                     m = ur.base.best_move;
                     eval_w = engine_score_to_white(game->game, ur.base.score_cp);
                 } else if (is_gauntlet_hybrid_gpu_level(lvl) && hyb) {
-                    uci_search_result ur = uci_search(hyb, game, false, 0, 900);
+                    uci_search_result ur = uci_search(hyb, game, false, 0, sf_ms);
                     m = ur.base.best_move;
                     eval_w = engine_score_to_white(game->game, ur.base.score_cp);
                 } else if ((is_gauntlet_apex_level(lvl) || lvl == GAUNTLET_HYBRID_NNUE_LEVEL) && apex) {
-                    int pc_cnt = (apex_tb && apex_syz_pieces >= 3) ? syzygy_piece_count(game->game) : 99;
-                    uci_search_result ur = (apex_tb && pc_cnt <= apex_syz_pieces)
-                                               ? uci_search_depth(apex_tb, game, 6, 150)
-                                               : uci_search(apex, game, false, 0, sf_ms);
+                    uci_search_result ur = uci_search(apex, game, false, 0, sf_ms);
                     m = ur.base.best_move;
                     eval_w = engine_score_to_white(game->game, ur.base.score_cp);
                 } else if (lvl == 0 && celo >= 800) {
                     search_result sr = engine_search_elo(c_eng, game, celo);
+                    m = sr.best_move;
+                    eval_w = engine_score_to_white(game->game, sr.score_cp);
+                } else if (lvl == 6) {
+                    // Unconstrained Titan-C flagship shares exact sf_ms 1T clock for fair calibration
+                    search_result sr = engine_search(c_eng, game, 60, sf_ms);
                     m = sr.best_move;
                     eval_w = engine_score_to_white(game->game, sr.score_cp);
                 } else {
@@ -927,7 +922,6 @@ static void *worker_main(void *arg) {
         }
     }
 
-    uci_delete(&apex_tb);
     uci_delete(&apex);
     uci_delete(&hyb);
     uci_delete(&az);
@@ -944,7 +938,7 @@ static int clamp_calc_anchor(const gauntlet *g, int target_elo) {
     if (target_elo > sf_max + 75) {
         return 3500;
     }
-    int a = ((target_elo + 12) / 25) * 25;
+    int a = ((target_elo + 25) / 50) * 50;
     if (a < sf_min) {
         a = sf_min;
     }
@@ -986,7 +980,7 @@ static void *coordinator_calc_main(void *arg) {
             break;
         }
 
-        int batch = 4; // 2 White + 2 Black color-balanced adaptive batch
+        int batch = 8; // 4 White + 4 Black color-balanced adaptive batch (reduces bin jitter)
         if (done + batch > max_g) {
             batch = max_g - done;
         }
@@ -1467,7 +1461,7 @@ bool gauntlet_start_calculator(gauntlet *g, int subject_level, int custom_elo,
     g->cfg_calc_max_games = max_games;
     g->cfg_threads = num_threads;
     g->cfg_use_sf = true;
-    g->cfg_sf_ms = (sf_time_ms > 20) ? sf_time_ms : 450;
+    g->cfg_sf_ms = (sf_time_ms > 20) ? sf_time_ms : 500;
     g->calc_game_count = 0;
 
     g->running = true;

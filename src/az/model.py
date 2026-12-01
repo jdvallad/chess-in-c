@@ -137,3 +137,18 @@ def load_checkpoint(path: str, device: torch.device):
         sd[stem_k] = new_w
     model.load_state_dict(sd)
     return model, ckpt
+
+
+@torch.no_grad()
+def warmup_model_cuda(model: ZeroCNet, device: torch.device, batch_sizes=range(1, 13)):
+    """Pre-warm cuDNN kernel benchmarks across UCI MCTS batch sizes before Move 1 clock starts."""
+    if device.type != "cuda" or model is None:
+        return
+    is_half = next(model.parameters()).dtype == torch.float16
+    dtype = torch.float16 if is_half else torch.float32
+    for b in batch_sizes:
+        x = torch.zeros((int(b), AZ_PLANES, 8, 8), device=device, dtype=dtype).to(
+            memory_format=torch.channels_last
+        )
+        model(x)
+    torch.cuda.synchronize()

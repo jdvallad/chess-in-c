@@ -9,8 +9,8 @@ import torch
 import torch.nn.functional as F
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from mcts_bindings import AzArena, AzConfig
-from model import ZeroCNet, load_checkpoint
+from mcts_bindings import AZ_PLANES, AzArena, AzConfig
+from model import ZeroCNet, load_checkpoint, warmup_model_cuda
 
 
 def wdl_to_cp(w: float, l: float) -> int:
@@ -35,11 +35,20 @@ class ZeroCUci:
         self.tactical_hybrid = True
         self.model = None
         self.arena = None
+        self._warmed_arch = None
         self.fen = None
         self.moves = ""
         self.col_arange = torch.arange(512, device=self.device, dtype=torch.int32)
         self._load_model_if_needed(force=True)
         self._rebuild_arena()
+
+    def _warmup_if_needed(self):
+        if not self.use_amp or self.model is None:
+            return
+        arch_key = (self.model.num_blocks, self.model.channels)
+        if self._warmed_arch != arch_key:
+            warmup_model_cuda(self.model, self.device)
+            self._warmed_arch = arch_key
 
     def _load_model_if_needed(self, force=False):
         if os.path.exists(self.ckpt_path):
@@ -56,6 +65,7 @@ class ZeroCUci:
                     self.model = new_model
                     self.ckpt_mtime = mt
                     self.gen = int(ckpt.get("meta", {}).get("gen", 0))
+                    self._warmup_if_needed()
                     if self.arena is not None:
                         self.arena.lib.az_arena_reset_game(self.arena.ptr, 0, None)
                     return True
@@ -69,6 +79,7 @@ class ZeroCUci:
                 self.model = self.model.half().to(memory_format=torch.channels_last)
             self.model.eval()
             self.gen = 0
+            self._warmup_if_needed()
             return True
         return False
 

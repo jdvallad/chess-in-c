@@ -70,7 +70,7 @@ typedef struct app_state {
     uci_engine *apex_uci; // Project 3000 Apex-C (Upgraded Search + Big NNUE v4 when trained)
     bool apex_loaded_v4;
     bool apex_loaded_spsa;
-    uci_engine *sf_tb; // Syzygy 5-piece root oracle (only active when data/syzygy/ is installed)
+    bool apex_syzygy_on;
     pid_t az_pid;
     bool az_running;
     pid_t distill_pid;
@@ -288,7 +288,8 @@ static bool apex_v4_nnue_ready(void) {
 }
 
 static bool apex_syzygy_ready(const app_state *st) {
-    return st->sf != NULL && syzygy_installed_pieces() >= 3;
+    (void) st;
+    return syzygy_installed_pieces() >= 3;
 }
 
 static bool apex_compute_started(void) {
@@ -606,6 +607,7 @@ static void az_check_alive(app_state *st) {
         if (r == st->nnue_pid || r < 0) {
             st->nnue_pid = 0;
             st->nnue_running = false;
+            st->apex_loaded_v4 = false;
         }
     }
     if (st->syz_running && st->syz_pid > 0) {
@@ -710,7 +712,7 @@ static bool p3k_start_datagen(
             dup2(devnull, STDIN_FILENO);
             close(devnull);
         }
-        char *argv[16];
+        char *argv[20];
         int ai = 0;
         argv[ai++] = "build/datagen";
         argv[ai++] = "--threads";
@@ -723,6 +725,10 @@ static bool p3k_start_datagen(
         argv[ai++] = "data/datagen_v4.bin";
         argv[ai++] = "--status";
         argv[ai++] = "data/p3k_datagen_status.json";
+        if (syzygy_installed_pieces() >= 3) {
+            argv[ai++] = "--syzygy";
+            argv[ai++] = SYZYGY_DEFAULT_DIR;
+        }
         if (nnue_arg) {
             argv[ai++] = "--nnue";
             argv[ai++] = (char *) nnue_arg;
@@ -736,7 +742,8 @@ static bool p3k_start_datagen(
     return true;
 }
 
-static bool p3k_start_spsa(app_state *st, int threads, int iters, int nodes) {
+static bool p3k_start_spsa(app_state *st, int threads, int iters, int movetime_ms,
+    int pairs_per_iter, int nodes, bool resume) {
     az_check_alive(st);
     if (st->spsa_running) {
         return true;
@@ -745,7 +752,7 @@ static bool p3k_start_spsa(app_state *st, int threads, int iters, int nodes) {
     if (!ph.nnue_v4_done) {
         return false;
     }
-    if (access("build/chess_uci", X_OK) != 0) {
+    if (access("build/chess_uci", X_OK) != 0 || access("build/spsa_match", X_OK) != 0) {
         return false;
     }
     mkdir("data", 0755);
@@ -758,12 +765,29 @@ static bool p3k_start_spsa(app_state *st, int threads, int iters, int nodes) {
     if (iters < 5) {
         iters = 5;
     }
+    if (iters > 5000) {
+        iters = 5000;
+    }
+    if (pairs_per_iter < 2) {
+        pairs_per_iter = 2;
+    }
+    if (pairs_per_iter > 32) {
+        pairs_per_iter = 32;
+    }
+    if (movetime_ms < 0) {
+        movetime_ms = 0;
+    }
+    if (movetime_ms > 5000) {
+        movetime_ms = 5000;
+    }
     if (nodes < 2000) {
         nodes = 2000;
     }
-    char th_s[16], it_s[16], nd_s[16];
+    char th_s[16], it_s[16], pr_s[16], mt_s[16], nd_s[16];
     snprintf(th_s, sizeof(th_s), "%d", threads);
     snprintf(it_s, sizeof(it_s), "%d", iters);
+    snprintf(pr_s, sizeof(pr_s), "%d", pairs_per_iter);
+    snprintf(mt_s, sizeof(mt_s), "%d", movetime_ms);
     snprintf(nd_s, sizeof(nd_s), "%d", nodes);
 
     pid_t pid = fork();
@@ -772,7 +796,8 @@ static bool p3k_start_spsa(app_state *st, int threads, int iters, int nodes) {
     }
     if (pid == 0) {
         (void) setpriority(PRIO_PROCESS, 0, 15);
-        int logfd = open("data/p3k_spsa.log", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        int flags = O_WRONLY | O_CREAT | (resume ? O_APPEND : O_TRUNC);
+        int logfd = open("data/p3k_spsa.log", flags, 0644);
         if (logfd >= 0) {
             dup2(logfd, STDOUT_FILENO);
             dup2(logfd, STDERR_FILENO);
@@ -783,18 +808,39 @@ static bool p3k_start_spsa(app_state *st, int threads, int iters, int nodes) {
             dup2(devnull, STDIN_FILENO);
             close(devnull);
         }
-        char *argv[] = {
-            "python3",
-            "src/tools/spsa_tuner.py",
-            "--threads", th_s,
-            "--iters", it_s,
-            "--pairs-per-iter", "6",
-            "--nodes", nd_s,
-            "--nnue", apex_v4_nnue_ready() ? NNUE_V4_FILE : "",
-            "--out", "data/spsa_best.json",
-            "--status", "data/p3k_spsa_status.json",
-            NULL,
-        };
+        char *argv[24];
+        int ac = 0;
+        argv[ac++] = "python3";
+        argv[ac++] = "src/tools/spsa_tuner.py";
+        argv[ac++] = "--threads";
+        argv[ac++] = th_s;
+        argv[ac++] = "--iters";
+        argv[ac++] = it_s;
+        argv[ac++] = "--pairs-per-iter";
+        argv[ac++] = pr_s;
+        if (movetime_ms > 0) {
+            argv[ac++] = "--movetime";
+            argv[ac++] = mt_s;
+        } else {
+            argv[ac++] = "--movetime";
+            argv[ac++] = "0";
+            argv[ac++] = "--nodes";
+            argv[ac++] = nd_s;
+        }
+        argv[ac++] = "--validate-every";
+        argv[ac++] = "50";
+        argv[ac++] = "--val-pairs";
+        argv[ac++] = "30";
+        if (resume) {
+            argv[ac++] = "--resume";
+        }
+        argv[ac++] = "--nnue";
+        argv[ac++] = apex_v4_nnue_ready() ? NNUE_V4_FILE : "";
+        argv[ac++] = "--out";
+        argv[ac++] = "data/spsa_best.json";
+        argv[ac++] = "--status";
+        argv[ac++] = "data/p3k_spsa_status.json";
+        argv[ac] = NULL;
         execvp("python3", argv);
         _exit(127);
     }
@@ -1352,6 +1398,7 @@ static uci_engine *apex_ensure_uci(app_state *st) {
         st->apex_uci = uci_create("build/chess_uci");
         st->apex_loaded_v4 = false;
         st->apex_loaded_spsa = false;
+        st->apex_syzygy_on = false;
         if (st->apex_uci) {
             uci_set_option(st->apex_uci, "Threads", "4");
             uci_set_option(st->apex_uci, "Hash", "128");
@@ -1366,22 +1413,6 @@ static uci_engine *apex_ensure_uci(app_state *st) {
         st->apex_loaded_spsa = true;
     }
     return st->apex_uci;
-}
-
-static uci_engine *apex_ensure_tb_oracle(app_state *st) {
-    if (!apex_syzygy_ready(st)) {
-        return NULL;
-    }
-    if (!st->sf_tb) {
-        st->sf_tb = uci_create(uci_get_path(st->sf));
-        if (st->sf_tb) {
-            uci_set_option(st->sf_tb, "Threads", "1");
-            uci_set_option(st->sf_tb, "Hash", "16");
-            uci_set_option(st->sf_tb, "SyzygyPath", SYZYGY_DEFAULT_DIR);
-            uci_set_option(st->sf_tb, "SyzygyProbeDepth", "1");
-        }
-    }
-    return st->sf_tb;
 }
 
 static void append_distill_status_field(const app_state *st, strbuf *sb) {
@@ -3221,24 +3252,26 @@ static void handle_client(int fd, app_state *st) {
                 return;
             }
             format_bot_name(st, lvl, bot_label, sizeof(bot_label));
-            int syz_p = (lvl == APEX_SYZYGY_LEVEL) ? syzygy_installed_pieces() : 0;
-            int pc_cnt = syzygy_piece_count(st->game->game);
-            if (syz_p >= 3 && pc_cnt <= syz_p) {
-                uci_engine *tb = apex_ensure_tb_oracle(st);
-                if (tb) {
-                    uci_search_result ur = uci_search_depth(tb, st->game, 6, 180);
-                    sr = ur.base;
-                } else {
-                    memset(&sr, 0, sizeof(sr));
+            bool want_syzygy = (lvl == APEX_SYZYGY_LEVEL);
+            uci_engine *ap = apex_ensure_uci(st);
+            if (ap) {
+                if (want_syzygy && !st->apex_syzygy_on) {
+                    uci_set_option(ap, "SyzygyPath", SYZYGY_DEFAULT_DIR);
+                    uci_set_option(ap, "UseSyzygy", "true");
+                    st->apex_syzygy_on = true;
+                } else if (!want_syzygy && st->apex_syzygy_on) {
+                    uci_set_option(ap, "UseSyzygy", "false");
+                    st->apex_syzygy_on = false;
                 }
+                uci_search_result ur = uci_search(ap, st->game, false, 0, 2600);
+                sr = ur.base;
             } else {
-                uci_engine *ap = apex_ensure_uci(st);
-                if (ap) {
-                    uci_search_result ur = uci_search(ap, st->game, false, 0, 2600);
-                    sr = ur.base;
-                } else {
-                    sr = engine_search(st->eng, st->game, 22, 2600);
+                if (want_syzygy) {
+                    (void) syzygy_init(SYZYGY_DEFAULT_DIR);
                 }
+                engine_set_use_syzygy(st->eng, want_syzygy);
+                sr = engine_search(st->eng, st->game, 22, 2600);
+                engine_set_use_syzygy(st->eng, false);
             }
         } else if (is_hybrid_level(lvl)) {
             uci_engine *hyb = hybrid_ensure_uci(st, lvl);
@@ -3421,9 +3454,15 @@ static void handle_client(int fd, app_state *st) {
         int games = json_get_int(body, "games", 6);
         int threads = json_get_int(body, "threads", 0);
         int only_level = json_get_int(body, "only_level", 0);
+        int sf_ms = json_get_int(body, "sf_ms", 500);
+        if (sf_ms < 100) {
+            sf_ms = 100;
+        } else if (sf_ms > 5000) {
+            sf_ms = 5000;
+        }
         bool use_sf = (strstr(body, "\"use_stockfish\":false") == NULL)
                       && (strstr(body, "\"use_stockfish\": false") == NULL);
-        gauntlet_start(st->gt, games, threads, only_level, use_sf, 500);
+        gauntlet_start(st->gt, games, threads, only_level, use_sf, sf_ms);
         gauntlet_status gs;
         gauntlet_snapshot(st->gt, &gs);
         serialize_gauntlet_json(&gs, &sb);
@@ -3434,10 +3473,16 @@ static void handle_client(int fd, app_state *st) {
         int target_ci = json_get_int(body, "target_ci", 90);
         int max_games = json_get_int(body, "max_games", 40);
         int threads = json_get_int(body, "threads", 0);
+        int sf_ms = json_get_int(body, "sf_ms", 500);
+        if (sf_ms < 100) {
+            sf_ms = 100;
+        } else if (sf_ms > 5000) {
+            sf_ms = 5000;
+        }
         char az_ck[256] = "";
         json_get_string(body, "az_checkpoint", az_ck, sizeof(az_ck));
         if (!gauntlet_start_calculator(
-                st->gt, subj_level, custom_elo, az_ck, target_ci, max_games, threads, 450)) {
+                st->gt, subj_level, custom_elo, az_ck, target_ci, max_games, threads, sf_ms)) {
             sb_append(&sb,
                 "{\"ok\":false,\"error\":\"Could not start Elo Calculator (ensure Stockfish is "
                 "installed and no gauntlet is currently running).\"}");
@@ -3628,15 +3673,18 @@ static void handle_client(int fd, app_state *st) {
         handle_p3k_status_json(st, &sb);
         send_http(fd, "200 OK", "application/json", sb.data, sb.len);
     } else if (strcmp(method, "POST") == 0 && strcmp(path, "/api/p3k/spsa/start") == 0) {
-        int threads = json_get_int(body, "threads", 2);
-        int iters = json_get_int(body, "iters", 150);
+        int threads = json_get_int(body, "threads", 6);
+        int iters = json_get_int(body, "iters", 900);
+        int movetime = json_get_int(body, "movetime", 60);
+        int pairs = json_get_int(body, "pairs", 10);
         int nodes = json_get_int(body, "nodes", 12000);
+        bool resume = (strstr(body, "\"resume\":true") != NULL || strstr(body, "\"resume\": true") != NULL);
         p3k_phases ph_chk = p3k_phases_load();
         if (!ph_chk.nnue_v4_done) {
             sb_append(&sb,
                 "{\"ok\":false,\"error\":\"Mark Step 3 (Big 1024 NNUE v4) Complete before starting SPSA Search Tuning.\"}");
-        } else if (!p3k_start_spsa(st, threads, iters, nodes)) {
-            sb_append(&sb, "{\"ok\":false,\"error\":\"Could not start SPSA tuner.\"}");
+        } else if (!p3k_start_spsa(st, threads, iters, movetime, pairs, nodes, resume)) {
+            sb_append(&sb, "{\"ok\":false,\"error\":\"Could not start SPSA tuner (ensure build/spsa_match and build/chess_uci are built).\"}");
         } else {
             handle_p3k_status_json(st, &sb);
         }
@@ -3789,6 +3837,10 @@ static void handle_client(int fd, app_state *st) {
             unlink("data/p3k_nnue_status.json");
             unlink("data/p3k_nnue.log");
             unlink("data/reports/nnue_v4_report.json");
+            uci_delete(&st->apex_uci);
+            st->apex_loaded_v4 = false;
+            st->apex_loaded_spsa = false;
+            st->apex_syzygy_on = false;
             ph.nnue_v4_done = false;
             ph.spsa_done = false;
             msg = "Reset 1024 NNUE v4 weights & locked Step 4 (SPSA) until Step 3 is completed again.";
@@ -3798,6 +3850,10 @@ static void handle_client(int fd, app_state *st) {
             unlink("data/p3k_spsa_status.json");
             unlink("data/p3k_spsa.log");
             unlink("data/reports/spsa_report.json");
+            uci_delete(&st->apex_uci);
+            st->apex_loaded_v4 = false;
+            st->apex_loaded_spsa = false;
+            st->apex_syzygy_on = false;
             ph.spsa_done = false;
             msg = "Reset SPSA Search Tuner parameters & history.";
         } else if (strcmp(step, "distill") == 0) {
@@ -4104,7 +4160,6 @@ int main(int argc, char **argv) {
     p3k_stop_child(&st.nnue_pid, &st.nnue_running);
     distill_stop(&st);
     az_stop_training(&st);
-    uci_delete(&st.sf_tb);
     uci_delete(&st.apex_uci);
     uci_delete(&st.hybrid_uci);
     uci_delete(&st.az_toy_uci);

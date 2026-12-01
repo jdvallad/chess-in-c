@@ -27,7 +27,8 @@ ENGINE_SRCS = \
 	src/engine/nnue.c \
 	src/engine/eval.c \
 	src/engine/search.c \
-	src/engine/book.c
+	src/engine/book.c \
+	src/third_party/fathom/tbprobe.c
 
 FEATURE_SRCS = \
 	src/features/uci_client.c \
@@ -47,6 +48,7 @@ UCI_SRCS        = $(CORE_SRCS) $(ENGINE_SRCS) src/engine/uci_server.c
 TUNER_SRCS      = $(CORE_SRCS) $(ENGINE_SRCS) src/tools/texel_tuner.c
 NNUE_TRN_SRCS   = src/core/board.c src/engine/nnue.c src/tools/nnue_trainer.c
 DATAGEN_SRCS    = $(CORE_SRCS) $(ENGINE_SRCS) src/tools/datagen.c
+SPSA_MATCH_SRCS = $(CORE_SRCS) src/tools/spsa_match.c
 AZ_LIB_SRCS     = $(CORE_SRCS) src/az/az_mcts.c
 
 # Object file mappings
@@ -62,8 +64,9 @@ UCI_OBJS        = $(call to_obj,$(UCI_SRCS))
 TUNER_OBJS      = $(call to_obj,$(TUNER_SRCS))
 NNUE_TRN_OBJS   = $(call to_obj,$(NNUE_TRN_SRCS))
 DATAGEN_OBJS    = $(call to_obj,$(DATAGEN_SRCS))
+SPSA_MATCH_OBJS = $(call to_obj,$(SPSA_MATCH_SRCS))
 
-ALL_OBJS = $(sort $(DRIVER_OBJS) $(PROTOTYPER_OBJS) $(DEMO_OBJS) $(PLAY_OBJS) $(WEB_OBJS) $(ELO_OBJS) $(UCI_OBJS) $(TUNER_OBJS) $(NNUE_TRN_OBJS) $(DATAGEN_OBJS))
+ALL_OBJS = $(sort $(DRIVER_OBJS) $(PROTOTYPER_OBJS) $(DEMO_OBJS) $(PLAY_OBJS) $(WEB_OBJS) $(ELO_OBJS) $(UCI_OBJS) $(TUNER_OBJS) $(NNUE_TRN_OBJS) $(DATAGEN_OBJS) $(SPSA_MATCH_OBJS))
 ALL_DEPS = $(ALL_OBJS:.o=.d)
 
 # Binaries
@@ -77,18 +80,23 @@ BIN_UCI        = $(BUILD_DIR)/chess_uci
 BIN_TUNER      = $(BUILD_DIR)/texel_tuner
 BIN_NNUE_TRN   = $(BUILD_DIR)/nnue_trainer
 BIN_DATAGEN    = $(BUILD_DIR)/datagen
+BIN_SPSA_MATCH = $(BUILD_DIR)/spsa_match
 LIB_AZ_MCTS    = $(BUILD_DIR)/libaz_mcts.so
 
-.PHONY: all all-bins driver prototyper demo chess_play chess_web chess_elo chess_uci tuner nnue_trainer datagen az-lib az-setup az-train \
+.PHONY: all all-bins driver prototyper demo chess_play chess_web chess_elo chess_uci tuner nnue_trainer datagen spsa_match az-lib az-setup az-train \
         spsa train-nnue-v4 syzygy-5 \
         run run-deep walk run-demo play watch web elo uci \
         clean format valgrind scan-build drive prototype showcase
 
 all: driver
 
-all-bins: driver prototyper demo chess_play chess_web chess_elo chess_uci datagen az-lib
+all-bins: driver prototyper demo chess_play chess_web chess_elo chess_uci datagen spsa_match az-lib
 
 # Pattern rule: incremental per-file compilation with auto header dependencies
+$(OBJ_DIR)/third_party/%.o: src/third_party/%.c
+	@mkdir -p $(dir $@)
+	$(CC) -O3 -march=native -flto -Isrc/third_party/fathom -D_POSIX_C_SOURCE=200809L $(DEPFLAGS) -c $< -o $@
+
 $(OBJ_DIR)/%.o: src/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
@@ -124,6 +132,9 @@ $(BIN_NNUE_TRN): $(NNUE_TRN_OBJS)
 $(BIN_DATAGEN): $(DATAGEN_OBJS)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LIBS)
 
+$(BIN_SPSA_MATCH): $(SPSA_MATCH_OBJS)
+	$(CC) $(LDFLAGS) -o $@.tmp $^ $(LIBS) && mv -f $@.tmp $@
+
 $(LIB_AZ_MCTS): $(AZ_LIB_SRCS)
 	@mkdir -p $(BUILD_DIR)
 	$(CC) -Wall -Wextra -Werror -Wpedantic -O3 -march=native -fPIC -shared -Isrc -o $@.tmp $^ -lm -lpthread && mv -f $@.tmp $@
@@ -139,10 +150,11 @@ chess_uci:  $(BIN_UCI)
 tuner:        $(BIN_TUNER)
 nnue_trainer: $(BIN_NNUE_TRN)
 datagen:      $(BIN_DATAGEN)
+spsa_match:   $(BIN_SPSA_MATCH)
 az-lib:       $(LIB_AZ_MCTS)
 
-spsa: chess_uci
-	python3 src/tools/spsa_tuner.py --threads 2 --iters 150 --pairs-per-iter 4 --nodes 12000
+spsa: chess_uci spsa_match
+	python3 src/tools/spsa_tuner.py --threads 6 --iters 1000 --pairs-per-iter 10 --movetime 60
 
 train-nnue-v4:
 	@PY=python3; [ -x .venv-az/bin/python3 ] && PY=.venv-az/bin/python3; $$PY src/tools/train_big_nnue.py

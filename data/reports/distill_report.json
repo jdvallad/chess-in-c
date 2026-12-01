@@ -1,0 +1,173 @@
+{
+  "id": "distill",
+  "stage": "Tier 2 Capstone \u00b7 Zero-C Neural Guild",
+  "title": "Zero-C \u2192 AVX2 NNUE Knowledge Distillation Report",
+  "status": "complete",
+  "health": "ok",
+  "updated_at": "2026-11-30 21:09:56",
+  "summary": "Distilled 800,000 positions from Zero-C v2 Gen 4810 (val MSE=0.0144).",
+  "metrics": [
+    {
+      "label": "Teacher Gen",
+      "value": "Gen 4810"
+    },
+    {
+      "label": "Best Val MSE",
+      "value": "0.0144"
+    },
+    {
+      "label": "Samples",
+      "value": "800,000"
+    },
+    {
+      "label": "Unlocked Bot",
+      "value": "Singularity v5 (#17) \u2022 Unlocks Tier 3"
+    }
+  ],
+  "diagnosis": "Compressed 3.56M ResNet into quantized 200ns AVX2 NNUE v3 \u2014 finishing the Zero-C Neural Guild (Tier 2)!",
+  "chart_series": {
+    "history": [
+      {
+        "epoch": 1,
+        "train_mse": 0.02486,
+        "val_mse": 0.01834,
+        "best_val_mse": 0.01834,
+        "lr": 0.004
+      },
+      {
+        "epoch": 2,
+        "train_mse": 0.01514,
+        "val_mse": 0.01598,
+        "best_val_mse": 0.01598,
+        "lr": 0.00398
+      },
+      {
+        "epoch": 3,
+        "train_mse": 0.01234,
+        "val_mse": 0.01508,
+        "best_val_mse": 0.01508,
+        "lr": 0.00391
+      },
+      {
+        "epoch": 4,
+        "train_mse": 0.01069,
+        "val_mse": 0.01472,
+        "best_val_mse": 0.01472,
+        "lr": 0.00379
+      },
+      {
+        "epoch": 5,
+        "train_mse": 0.0096,
+        "val_mse": 0.0144,
+        "best_val_mse": 0.0144,
+        "lr": 0.00364
+      },
+      {
+        "epoch": 6,
+        "train_mse": 0.00874,
+        "val_mse": 0.01444,
+        "best_val_mse": 0.0144,
+        "lr": 0.00344
+      },
+      {
+        "epoch": 7,
+        "train_mse": 0.00806,
+        "val_mse": 0.01443,
+        "best_val_mse": 0.0144,
+        "lr": 0.00322
+      },
+      {
+        "epoch": 8,
+        "train_mse": 0.00748,
+        "val_mse": 0.01448,
+        "best_val_mse": 0.0144,
+        "lr": 0.00296
+      },
+      {
+        "epoch": 9,
+        "train_mse": 0.00698,
+        "val_mse": 0.01445,
+        "best_val_mse": 0.0144,
+        "lr": 0.00269
+      },
+      {
+        "epoch": 10,
+        "train_mse": 0.00655,
+        "val_mse": 0.01447,
+        "best_val_mse": 0.0144,
+        "lr": 0.0024
+      },
+      {
+        "epoch": 11,
+        "train_mse": 0.00617,
+        "val_mse": 0.01453,
+        "best_val_mse": 0.0144,
+        "lr": 0.0021
+      },
+      {
+        "epoch": 12,
+        "train_mse": 0.00584,
+        "val_mse": 0.01456,
+        "best_val_mse": 0.0144,
+        "lr": 0.0018
+      },
+      {
+        "epoch": 13,
+        "train_mse": 0.00554,
+        "val_mse": 0.01463,
+        "best_val_mse": 0.0144,
+        "lr": 0.00151
+      },
+      {
+        "epoch": 14,
+        "train_mse": 0.00529,
+        "val_mse": 0.01468,
+        "best_val_mse": 0.0144,
+        "lr": 0.00124
+      },
+      {
+        "epoch": 15,
+        "train_mse": 0.00507,
+        "val_mse": 0.01476,
+        "best_val_mse": 0.0144,
+        "lr": 0.00098
+      },
+      {
+        "epoch": 16,
+        "train_mse": 0.00489,
+        "val_mse": 0.01478,
+        "best_val_mse": 0.0144,
+        "lr": 0.00076
+      },
+      {
+        "epoch": 17,
+        "train_mse": 0.00475,
+        "val_mse": 0.01484,
+        "best_val_mse": 0.0144,
+        "lr": 0.00056
+      },
+      {
+        "epoch": 18,
+        "train_mse": 0.00464,
+        "val_mse": 0.01488,
+        "best_val_mse": 0.0144,
+        "lr": 0.00041
+      },
+      {
+        "epoch": 19,
+        "train_mse": 0.00456,
+        "val_mse": 0.01491,
+        "best_val_mse": 0.0144,
+        "lr": 0.00029
+      },
+      {
+        "epoch": 20,
+        "train_mse": 0.0045,
+        "val_mse": 0.01493,
+        "best_val_mse": 0.0144,
+        "lr": 0.00022
+      }
+    ]
+  },
+  "next_step": "Mark Tier 2 Complete (if needed) to unlock Tier 3: Mythic Hybrids (#14-16) & Apex Forge (#18-19)!"
+}

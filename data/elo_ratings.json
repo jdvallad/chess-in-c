@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-11-25 10:55:24",
+  "updated_at": "2026-11-29 13:34:08",
   "mode": "stockfish",
   "opponent": "Stockfish 14.1",
   "levels": [
@@ -9,6 +9,14 @@
     {"level": 4, "name": "Strong", "has_elo": true, "is_relative": false, "est_elo": 1274, "anchor_elo": 1950, "wins": 0, "draws": 0, "losses": 6, "games": 6},
     {"level": 5, "name": "Master", "has_elo": true, "is_relative": false, "est_elo": 2370, "anchor_elo": 2250, "wins": 4, "draws": 0, "losses": 2, "games": 6},
     {"level": 6, "name": "Grandmaster", "has_elo": true, "is_relative": false, "est_elo": 2620, "anchor_elo": 2500, "wins": 3, "draws": 2, "losses": 1, "games": 6},
-    {"level": 7, "name": "Zero-C (AlphaZero)", "has_elo": true, "is_relative": false, "est_elo": 1397, "anchor_elo": 1400, "wins": 22, "draws": 0, "losses": 23, "games": 45}
+    {"level": 7, "name": "Zero-C v2 (AlphaZero)", "has_elo": true, "is_relative": false, "est_elo": 1649, "anchor_elo": 1650, "wins": 52, "draws": 6, "losses": 42, "games": 100},
+    {"level": 13, "name": "Zero-C v1 (Gen 4320)", "has_elo": false, "is_relative": false, "est_elo": 0, "anchor_elo": 0, "wins": 0, "draws": 0, "losses": 0, "games": 0},
+    {"level": 20, "name": "Zero-C Lite (Toy Net)", "has_elo": false, "is_relative": false, "est_elo": 0, "anchor_elo": 0, "wins": 0, "draws": 0, "losses": 0, "games": 0},
+    {"level": 14, "name": "Gemini Arbiter (Dual-Brain)", "has_elo": false, "is_relative": false, "est_elo": 0, "anchor_elo": 0, "wins": 0, "draws": 0, "losses": 0, "games": 0},
+    {"level": 15, "name": "Oracle of LMR (Neural Search)", "has_elo": false, "is_relative": false, "est_elo": 0, "anchor_elo": 0, "wins": 0, "draws": 0, "losses": 0, "games": 0},
+    {"level": 16, "name": "Zero-C Omega (Tactical MCTS)", "has_elo": false, "is_relative": false, "est_elo": 0, "anchor_elo": 0, "wins": 0, "draws": 0, "losses": 0, "games": 0},
+    {"level": 17, "name": "Singularity v5 (Zero-NNUE)", "has_elo": true, "is_relative": false, "est_elo": 1804, "anchor_elo": 1800, "wins": 37, "draws": 10, "losses": 45, "games": 92},
+    {"level": 18, "name": "Apex-C (Pure)", "has_elo": false, "is_relative": false, "est_elo": 0, "anchor_elo": 0, "wins": 0, "draws": 0, "losses": 0, "games": 0},
+    {"level": 19, "name": "Apex-C + Syzygy", "has_elo": true, "is_relative": false, "est_elo": 2243, "anchor_elo": 2225, "wins": 43, "draws": 17, "losses": 40, "games": 100}
   ]
 }

@@ -4,37 +4,37 @@
   "title": "Self-Play Dataset Audit (datagen_v4.bin)",
   "status": "complete",
   "health": "ok",
-  "updated_at": "2026-11-27 00:57:40",
-  "summary": "Generated 51,231,650 quiet positions (588,063 games). Eval-to-outcome correlation r = +0.714.",
+  "updated_at": "2026-11-30 21:09:56",
+  "summary": "Generated 57,661,722 quiet positions (312,949 games). Eval-to-outcome correlation r = +0.689.",
   "metrics": [
     {
       "label": "Total Positions",
-      "value": "51,231,650"
+      "value": "57,661,722"
     },
     {
       "label": "Win / Draw / Loss",
-      "value": "37.2% / 26.8% / 36.1%"
+      "value": "35.4% / 28.9% / 35.6%"
     },
     {
       "label": "Score \u2194 Result Corr",
-      "value": "+0.714"
+      "value": "+0.689"
     },
     {
       "label": "Mean Win / Loss Eval",
-      "value": "+473 / -432 cp"
+      "value": "+356 / -343 cp"
     }
   ],
-  "diagnosis": "Healthy self-play dataset! Balanced outcome distribution and strong +0.714 correlation. Tip: To climb past ~2,400 Elo toward 3,000+, run Pass-2 Datagen with your 1024 v4 NNUE or Singularity v5 as the teacher.",
+  "diagnosis": "Healthy self-play dataset! Balanced outcome distribution and strong +0.689 correlation. Tip: To climb past ~2,400 Elo toward 3,000+, run Pass-2 Datagen with your 1024 v4 NNUE or Singularity v5 as the teacher.",
   "chart_series": {
-    "total_positions": 51231650,
+    "total_positions": 57661722,
     "sample_size": 250000,
-    "win_pct": 37.2,
-    "draw_pct": 26.8,
-    "loss_pct": 36.1,
-    "mean_win_cp": 473.3,
-    "mean_loss_cp": -432.1,
-    "score_result_corr": 0.714,
-    "avg_ply": 77.9,
+    "win_pct": 35.4,
+    "draw_pct": 28.9,
+    "loss_pct": 35.6,
+    "mean_win_cp": 355.9,
+    "mean_loss_cp": -342.9,
+    "score_result_corr": 0.689,
+    "avg_ply": 69.7,
     "eval_hist": {
       "labels": [
         "<-10",
@@ -51,18 +51,18 @@
         ">+10"
       ],
       "counts": [
-        9980,
-        20023,
-        25534,
-        22212,
-        26108,
-        15273,
-        19928,
-        26911,
-        23280,
-        26618,
-        21242,
-        12891
+        4888,
+        17287,
+        23478,
+        25699,
+        29927,
+        18684,
+        24111,
+        31363,
+        27337,
+        24058,
+        18066,
+        5102
       ]
     },
     "ply_hist": {
@@ -77,17 +77,17 @@
         "160+"
       ],
       "counts": [
-        27406,
-        40911,
-        38104,
-        36005,
-        31560,
-        26120,
-        31318,
-        18576
+        30483,
+        44443,
+        41861,
+        39068,
+        34390,
+        26113,
+        24377,
+        9265
       ]
     },
-    "updated_at": "2026-11-27 00:57:40"
+    "updated_at": "2026-11-30 21:09:57"
   },
   "next_step": "Use this dataset to train Big NNUE v4 in Tier 3 Step 3."
 }

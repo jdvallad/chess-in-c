@@ -535,7 +535,7 @@
       <div class="review-header">
         <div>
           <h2>&#127942; Elo Lab &mdash; All 15 Engine Bots &amp; Precision Calculator</h2>
-          <p class="review-sub" id="gauntlet-sub">Multithreaded calibration for all 15 bots (Titan L1-6, Zero-C, Hybrids, Singularity, Apex-C) &bull; Adaptive Stockfish 95% CI calculator</p>
+          <p class="review-sub" id="gauntlet-sub">Equal-clock (1:1 ms/move, 1T) calibration across all unconstrained bots (Titan L6, Zero-C, Hybrids, Singularity, Apex-C) &bull; 50-Elo / 8-game CI calculator</p>
         </div>
         <div class="review-header-actions">
           <button id="btn-gauntlet-start" class="btn btn-primary">&#9654; Start Gauntlet</button>
@@ -590,6 +590,14 @@
             <option value="internal">Internal Ladder</option>
           </select>
         </label>
+        <label>Clock/Move:
+          <select id="gt-sf-ms" title="Equal per-move clock for Stockfish and all unconstrained bots">
+            <option value="250">250 ms (Bullet)</option>
+            <option value="500" selected>500 ms (Equal Standard)</option>
+            <option value="1000">1,000 ms (Rapid)</option>
+            <option value="2000">2,000 ms (Deep)</option>
+          </select>
+        </label>
       </div>
 
       <!-- Tab 2: Precision Single-Bot Elo Calculator Controls -->
@@ -627,10 +635,18 @@
         </label>
         <label>Max Games:
           <select id="calc-max-games">
-            <option value="20">20</option>
+            <option value="24">24</option>
             <option value="40" selected>40</option>
-            <option value="60">60</option>
+            <option value="64">64</option>
             <option value="100">100</option>
+          </select>
+        </label>
+        <label>Clock/Move:
+          <select id="calc-sf-ms" title="Equal per-move clock for Stockfish and any unconstrained bot">
+            <option value="250">250 ms (Bullet)</option>
+            <option value="500" selected>500 ms (Equal Standard)</option>
+            <option value="1000">1,000 ms (Rapid)</option>
+            <option value="2000">2,000 ms (Deep)</option>
           </select>
         </label>
         <label>Threads:
@@ -814,7 +830,7 @@
       <!-- PANE 2: Zero-C v2 Lab (Preserved Controls + Distillation Chart + Skip Compute) -->
       <div class="r3k-pane hidden" id="r3k-pane-zeroc">
       <div class="r3k-zeroc-toolbar">
-        <button id="btn-az-throttle" class="btn btn-purple" title="Launch Overnight Full Throttle: 1024 parallel games, 10T C MCTS, Ultra 48/400 playout caps, 256 games/gen, 2.0M replay buffer, FP16 batch 768">&#128293; Full Throttle Overnight</button>
+        <button id="btn-az-throttle" class="btn btn-purple" title="Launch Overnight Full Throttle (RAM-safe for 16 GB): 512 parallel games, 8T C MCTS, Ultra 48/400 playout caps, 256 games/gen, 1.5M replay buffer, FP16 batch 768">&#128293; Full Throttle Overnight</button>
         <button id="btn-az-start" class="btn btn-primary">&#9654; Start Zero-C v2</button>
         <button id="btn-az-stop" class="btn btn-danger hidden">&#9632; Stop Zero-C v2</button>
         <button id="btn-az-reset" class="btn btn-sm btn-danger-ghost" title="Reset Zero-C v2 progress back to empty state">&#8634; Reset Zero-C v2</button>
@@ -1165,35 +1181,44 @@
             <div class="p3k-card-head">
               <div>
                 <h3>2. Self-Play Datagen (CPU)</h3>
-                <span class="p3k-tag">0% GPU &bull; Teacher: v3 (Pass 1) or v4 / Singularity (Pass 2)</span>
+                <span class="p3k-tag">0% GPU &bull; &plusmn;280cp Balanced Openings &bull; Native 5-Man Syzygy TB</span>
               </div>
               <span class="p3k-status-pill" id="p3k-dg-pill">Idle</span>
             </div>
-            <p class="p3k-desc">Generates compact 36-byte quiet positions in <code>data/datagen_v4.bin</code> at 5,000 nodes/move. Tip: select <strong>Gen-2 1024 v4</strong> or <strong>Singularity v5</strong> once trained for a second pass!</p>
+            <p class="p3k-desc">Generates clean 36-byte quiet positions in <code>data/datagen_v4.bin</code> using 6&ndash;10 random opening plies, &plusmn;280&thinsp;cp opening filtering, early blowout adjudication, and exact C11 5-man Syzygy WDL termination.</p>
             <div class="p3k-lock-note hidden" id="p3k-lock-datagen">&#128274; Locked: Complete &amp; mark <strong>Step 1 (Syzygy)</strong> Done before launching Self-Play Datagen.</div>
             <div class="p3k-controls">
               <label>Threads:
                 <select id="p3k-dg-threads">
-                  <option value="2" selected>2T (Safe w/ Zero-C)</option>
+                  <option value="2">2T (Quiet Background)</option>
                   <option value="4">4T (Moderate)</option>
                   <option value="8">8T (Fast Solo)</option>
-                  <option value="10">10T (Max Solo)</option>
+                  <option value="10" selected>10T (Max Solo)</option>
+                  <option value="12">12T (Full CPU)</option>
+                </select>
+              </label>
+              <label>Nodes/Move:
+                <select id="p3k-dg-nodes">
+                  <option value="5000">5,000 (Fastest)</option>
+                  <option value="8000">8,000 (Balanced)</option>
+                  <option value="10000" selected>10,000 (Recommended)</option>
+                  <option value="15000">15,000 (Ultra Clean)</option>
                 </select>
               </label>
               <label>Add Positions:
                 <select id="p3k-dg-millions">
-                  <option value="5">5M (~2h @ 2T)</option>
-                  <option value="15">15M (~6h @ 2T)</option>
-                  <option value="25" selected>25M (Overnight @ 2T)</option>
+                  <option value="5">5M (Quick Pass)</option>
+                  <option value="15">15M (Solid Net)</option>
+                  <option value="25" selected>25M (Strong v4)</option>
                   <option value="50">50M (Project 3000 Full)</option>
                 </select>
               </label>
               <label>Teacher Net:
                 <select id="p3k-dg-teacher">
-                  <option value="auto" selected>Auto (Best Available)</option>
-                  <option value="v4">Pass 2: 1024 v4 NNUE</option>
-                  <option value="singularity">Pass 2: Singularity v5 NNUE</option>
-                  <option value="v3">Pass 1: Classic v3 NNUE</option>
+                  <option value="auto">Auto (1024 v4 &rarr; Singularity v5)</option>
+                  <option value="v4">Pass 2+: 1024 v4 NNUE</option>
+                  <option value="v3" selected>Pass 1: Titan-C v3 Classic (~2500)</option>
+                  <option value="singularity">Pass 1: Singularity v5 (Zero-C ~1850)</option>
                 </select>
               </label>
               <button id="btn-p3k-dg-start" class="btn btn-sm btn-primary">&#9654; Start Datagen</button>
@@ -1279,17 +1304,38 @@
             <div class="p3k-controls">
               <label>Threads:
                 <select id="p3k-spsa-threads">
-                  <option value="2" selected>2T (Safe w/ Zero-C)</option>
+                  <option value="2">2T (Safe w/ Zero-C)</option>
                   <option value="4">4T (Moderate)</option>
-                  <option value="8">8T (Fast Solo)</option>
+                  <option value="6" selected>6T (Physical Max &starf;)</option>
+                  <option value="8">8T (All Threads)</option>
+                </select>
+              </label>
+              <label>Budget:
+                <select id="p3k-spsa-budget">
+                  <option value="t:45">45ms/mv (Timed Fast)</option>
+                  <option value="t:60" selected>60ms/mv (Timed Balanced &starf;)</option>
+                  <option value="t:100">100ms/mv (Timed Deep)</option>
+                  <option value="n:12000">12k nodes (Fixed)</option>
+                </select>
+              </label>
+              <label>Pairs/Iter:
+                <select id="p3k-spsa-pairs">
+                  <option value="6">6 (12g)</option>
+                  <option value="10" selected>10 (20g &starf;)</option>
+                  <option value="16">16 (32g Low-Noise)</option>
                 </select>
               </label>
               <label>Iterations:
                 <select id="p3k-spsa-iters">
-                  <option value="50">50 (Quick)</option>
-                  <option value="150" selected>150 (Standard)</option>
-                  <option value="300">300 (Deep)</option>
+                  <option value="150">150 (~1.2h)</option>
+                  <option value="300">300 (~2.5h)</option>
+                  <option value="600">600 (~5h Half-Day)</option>
+                  <option value="900" selected>900 (~7.5h All-Day &starf;)</option>
+                  <option value="1200">1200 (~10h Overnight)</option>
                 </select>
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:4px;" title="Resume from saved SPSA checkpoint &amp; history">
+                <input type="checkbox" id="p3k-spsa-resume" /> Resume
               </label>
               <button id="btn-p3k-spsa-start" class="btn btn-sm btn-accent">&#9654; Start SPSA</button>
               <button id="btn-p3k-spsa-stop" class="btn btn-sm btn-danger hidden">&#9632; Stop</button>
@@ -1302,8 +1348,8 @@
               <span class="p3k-pct" id="p3k-spsa-pct">0%</span>
             </div>
             <div class="p3k-stats-row">
-              <span>Iteration: <strong id="p3k-spsa-iter">0 / 150</strong></span>
-              <span>Last Match: <strong id="p3k-spsa-score">&mdash;</strong></span>
+              <span>Iteration: <strong id="p3k-spsa-iter">0 / 900</strong></span>
+              <span>Validation vs Base: <strong id="p3k-spsa-score">&mdash;</strong></span>
               <span>Tuned: <strong id="p3k-spsa-params">Default</strong></span>
             </div>
             <div class="p3k-charts-split">
